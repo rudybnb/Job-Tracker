@@ -136,6 +136,59 @@ export const projectSourceImports = pgTable("project_source_import", {
   check("project_source_import_confirmation_guard", sql`${table.reviewStatus} <> 'USER_CONFIRMED' OR (${table.confirmedBy} IS NOT NULL AND ${table.confirmedAt} IS NOT NULL)`),
 ]);
 
+export const drawingIntakes = pgTable("drawing_intake", {
+  id: uuid("id").primaryKey().defaultRandom(),
+  jobId: varchar("job_id").notNull().references(() => jobs.id, { onDelete: "restrict" }),
+  sourceImportId: uuid("source_import_id").notNull().references(() => projectSourceImports.id, { onDelete: "restrict" }),
+  originalFilename: text("original_filename").notNull(),
+  mimeType: text("mime_type").notNull(),
+  fileSize: integer("file_size").notNull(),
+  sourceHash: varchar("source_hash", { length: 64 }).notNull(),
+  originalFileBase64: text("original_file_base64").notNull(),
+  status: text("status").notNull().default("REVIEW_REQUIRED"),
+  analysis: jsonb("analysis").notNull(),
+  approvedBy: text("approved_by"),
+  approvedAt: timestamp("approved_at", { withTimezone: true }),
+  acceptedBy: text("accepted_by"),
+  acceptedAt: timestamp("accepted_at", { withTimezone: true }),
+  acceptanceReference: text("acceptance_reference"),
+  convertedAt: timestamp("converted_at", { withTimezone: true }),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+}, (table) => [
+  uniqueIndex("drawing_intake_source_import_unique").on(table.sourceImportId),
+  index("drawing_intake_job_status_idx").on(table.jobId, table.status),
+  check("drawing_intake_file_size_positive", sql`${table.fileSize} > 0`),
+  check("drawing_intake_source_hash_check", sql`${table.sourceHash} ~ '^[0-9a-f]{64}$'`),
+  check("drawing_intake_status_check", sql`${table.status} IN ('REVIEW_REQUIRED', 'APPROVED', 'ACCEPTED', 'CONVERTED')`),
+  check("drawing_intake_approval_guard", sql`${table.status} = 'REVIEW_REQUIRED' OR (${table.approvedBy} IS NOT NULL AND ${table.approvedAt} IS NOT NULL)`),
+  check("drawing_intake_acceptance_guard", sql`${table.status} NOT IN ('ACCEPTED', 'CONVERTED') OR (${table.acceptedBy} IS NOT NULL AND ${table.acceptedAt} IS NOT NULL)`),
+]);
+
+export const budgetQuoteVersions = pgTable("budget_quote_version", {
+  id: uuid("id").primaryKey().defaultRandom(),
+  drawingIntakeId: uuid("drawing_intake_id").notNull().references(() => drawingIntakes.id, { onDelete: "restrict" }),
+  jobId: varchar("job_id").notNull().references(() => jobs.id, { onDelete: "restrict" }),
+  versionNumber: integer("version_number").notNull(),
+  status: text("status").notNull().default("APPROVED_FOR_CLIENT"),
+  currencyCode: varchar("currency_code", { length: 3 }).notNull().default("GBP"),
+  scopeSnapshot: jsonb("scope_snapshot").notNull(),
+  totals: jsonb("totals").notNull(),
+  approvedBy: text("approved_by").notNull(),
+  approvedAt: timestamp("approved_at", { withTimezone: true }).notNull(),
+  acceptedBy: text("accepted_by"),
+  acceptedAt: timestamp("accepted_at", { withTimezone: true }),
+  acceptanceReference: text("acceptance_reference"),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+}, (table) => [
+  uniqueIndex("budget_quote_version_intake_version_unique").on(table.drawingIntakeId, table.versionNumber),
+  index("budget_quote_version_job_status_idx").on(table.jobId, table.status),
+  check("budget_quote_version_number_positive", sql`${table.versionNumber} > 0`),
+  check("budget_quote_version_currency_check", sql`${table.currencyCode} ~ '^[A-Z]{3}$'`),
+  check("budget_quote_version_status_check", sql`${table.status} IN ('APPROVED_FOR_CLIENT', 'ACCEPTED', 'SUPERSEDED')`),
+  check("budget_quote_version_acceptance_guard", sql`${table.status} <> 'ACCEPTED' OR (${table.acceptedBy} IS NOT NULL AND ${table.acceptedAt} IS NOT NULL)`),
+]);
+
 export const workAreas = pgTable("work_area", {
   id: uuid("id").primaryKey().defaultRandom(),
   jobId: varchar("job_id").notNull().references(() => jobs.id, { onDelete: "restrict" }),

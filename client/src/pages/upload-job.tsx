@@ -1,5 +1,6 @@
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import UploadCsv from "@/components/upload-csv";
+import DrawingUploadReview from "@/components/drawing-upload-review";
 import { FileText, Clock, CheckCircle, XCircle, AlertCircle, Trash2 } from "lucide-react";
 import { useToast } from "@/hooks/use-toast";
 import { apiRequest } from "@/lib/queryClient";
@@ -132,9 +133,15 @@ export default function UploadJob() {
       </div>
 
       <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8">
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-8">
+        <DrawingUploadReview />
+
+        <div className="mt-8 grid grid-cols-1 lg:grid-cols-2 gap-8">
           {/* Upload Section */}
           <div>
+            <div className="mb-3">
+              <h2 className="text-lg font-semibold text-slate-200">Legacy Estimate Imports</h2>
+              <p className="text-sm text-slate-400">CSV, XLSX and HBXL Word quote uploads remain available for existing workflows.</p>
+            </div>
             <UploadCsv />
           </div>
 

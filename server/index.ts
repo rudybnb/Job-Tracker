@@ -34,6 +34,8 @@ import { createJarvisIdentityResolverRouter, SqlJarvisIdentityResolver } from ".
 import { createJarvisReadApiRouter, SqlJarvisReadRepository } from "./jarvis-read-api.ts";
 import { createJarvisReadApiDispatcher } from "./jarvis-read-api-scope.ts";
 import { createWorkerRouter } from "./worker-routes.ts";
+import { createDrawingWorkflowRouter } from "./drawing-workflow-routes.ts";
+import { PostgresDrawingWorkflowRepository } from "./drawing-workflow-repository.ts";
 
 const app = express();
 app.set("trust proxy", 1);
@@ -118,6 +120,8 @@ app.use(session({
     sameSite: "lax",
   },
 }));
+
+app.use(createDrawingWorkflowRouter(new PostgresDrawingWorkflowRepository(client)));
 
 // Admin-only Jarvis shadow review inbox. Records human review decisions ONLY;
 // never creates or modifies operational Job Tracker data. Mounted after

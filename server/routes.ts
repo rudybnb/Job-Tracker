@@ -1635,6 +1635,9 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
         const [job] = await tx.select().from(jobsTable).where(eq(jobsTable.id, jobId));
         if (!job) throw Object.assign(new Error("Job not found"), { statusCode: 404 });
+        if (job.externalSource === "PDF_DRAWING") {
+          throw Object.assign(new Error("Drawing draft cannot be assigned before administrator approval and recorded client acceptance"), { statusCode: 409 });
+        }
 
         const selectedLocations = await tx
           .select()
@@ -1853,6 +1856,9 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
       const [job] = await db.select().from(jobsTable).where(eq(jobsTable.id, jobId));
       if (!job) return res.status(404).json({ error: "Job not found" });
+      if (job.externalSource === "PDF_DRAWING") {
+        return res.status(409).json({ error: "Drawing draft cannot be assigned before administrator approval and recorded client acceptance" });
+      }
 
       const [location] = await db.select().from(jobLocations).where(eq(jobLocations.id, locationId));
       if (!location) return res.status(404).json({ error: "Location not found" });
@@ -2497,6 +2503,13 @@ export async function registerRoutes(app: Express): Promise<Server> {
     async (req, res) => {
     try {
       console.log("📋 Creating job assignment:", req.body);
+
+      if (req.body?.jobId) {
+        const [targetJob] = await db.select({ externalSource: jobsTable.externalSource }).from(jobsTable).where(eq(jobsTable.id, String(req.body.jobId)));
+        if (targetJob?.externalSource === "PDF_DRAWING") {
+          return res.status(409).json({ error: "Drawing draft cannot be assigned before administrator approval and recorded client acceptance" });
+        }
+      }
 
       const createsStructuredAssignment = Boolean(
         req.body?.jobId && req.body?.locationId && req.body?.locationTaskId,

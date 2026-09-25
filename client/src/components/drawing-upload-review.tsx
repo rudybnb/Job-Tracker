@@ -1,0 +1,203 @@
+import { useEffect, useState } from "react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { FileSearch, Upload, ExternalLink } from "lucide-react";
+import { Button } from "@/components/ui/button";
+import { useToast } from "@/hooks/use-toast";
+
+type IntakeSummary = {
+  id: string;
+  job_id: string;
+  job_title: string;
+  original_filename: string;
+  status: string;
+  latest_quote_version: number;
+};
+
+type DrawingReview = IntakeSummary & {
+  analysis: any;
+  quoteVersions: Array<{ id: string; version_number: number; status: string; totals: Record<string, number> }>;
+};
+
+async function responseJson(response: Response) {
+  const body = await response.json();
+  if (!response.ok) throw new Error(body.details?.join?.(" ") || body.error || "Request failed");
+  return body;
+}
+
+function ReviewSection({ title, children }: { title: string; children: React.ReactNode }) {
+  return (
+    <section className="rounded-lg border border-slate-600 bg-slate-900/40 p-4">
+      <h4 className="mb-3 font-semibold text-amber-300">{title}</h4>
+      {children}
+    </section>
+  );
+}
+
+function Empty() {
+  return <p className="text-sm text-slate-500">Nothing supported by the drawing has been recorded.</p>;
+}
+
+export default function DrawingUploadReview() {
+  const { toast } = useToast();
+  const queryClient = useQueryClient();
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [reviewJson, setReviewJson] = useState("");
+  const [acceptedBy, setAcceptedBy] = useState("");
+  const [acceptanceReference, setAcceptanceReference] = useState("");
+  const { data: intakes = [] } = useQuery<IntakeSummary[]>({ queryKey: ["/api/drawing-intakes"] });
+  const { data: review } = useQuery<DrawingReview>({
+    queryKey: ["/api/drawing-intakes", selectedId],
+    enabled: !!selectedId,
+    queryFn: async () => responseJson(await fetch(`/api/drawing-intakes/${selectedId}`)),
+  });
+
+  useEffect(() => {
+    if (review) setReviewJson(JSON.stringify(review.analysis, null, 2));
+  }, [review]);
+
+  const refresh = async () => {
+    await queryClient.invalidateQueries({ queryKey: ["/api/drawing-intakes"] });
+    if (selectedId) await queryClient.invalidateQueries({ queryKey: ["/api/drawing-intakes", selectedId] });
+  };
+
+  const uploadMutation = useMutation({
+    mutationFn: async (form: HTMLFormElement) => responseJson(await fetch("/api/drawing-intakes", { method: "POST", body: new FormData(form) })),
+    onSuccess: async (body: any) => {
+      setSelectedId(body.id);
+      await refresh();
+      toast({ title: "Draft drawing job created", description: "The PDF is retained. No measurements or quote were invented." });
+    },
+    onError: (error: Error) => toast({ title: "PDF upload failed", description: error.message, variant: "destructive" }),
+  });
+
+  const actionMutation = useMutation({
+    mutationFn: async ({ path, method = "POST", body }: { path: string; method?: string; body?: unknown }) => responseJson(await fetch(path, {
+      method,
+      headers: body ? { "Content-Type": "application/json" } : undefined,
+      body: body ? JSON.stringify(body) : undefined,
+    })),
+    onSuccess: async () => {
+      await refresh();
+      toast({ title: "Drawing workflow updated" });
+    },
+    onError: (error: Error) => toast({ title: "Action blocked", description: error.message, variant: "destructive" }),
+  });
+
+  const saveReview = () => {
+    try {
+      actionMutation.mutate({ path: `/api/drawing-intakes/${selectedId}/review`, method: "PUT", body: JSON.parse(reviewJson) });
+    } catch {
+      toast({ title: "Invalid JSON", description: "Correct the review JSON before saving.", variant: "destructive" });
+    }
+  };
+
+  const analysis = review?.analysis;
+  const firstFix = analysis?.workItems?.filter((item: any) => item.stage === "FIRST_FIX") || [];
+  const secondFix = analysis?.workItems?.filter((item: any) => item.stage === "SECOND_FIX") || [];
+  const resources = analysis?.workItems?.flatMap((item: any) => item.resources) || [];
+
+  return (
+    <div className="space-y-6">
+      <div className="rounded-lg border border-amber-500/30 bg-slate-800 p-6">
+        <div className="mb-4 flex items-start gap-3">
+          <FileSearch className="mt-1 h-6 w-6 text-amber-400" />
+          <div>
+            <h2 className="text-xl font-bold text-amber-400">Start From PDF Drawings</h2>
+            <p className="mt-1 text-sm text-slate-300">Creates a draft job and retains the original PDF. Automatic recognition is not connected, so all scope starts unresolved and requires administrator evidence.</p>
+            <p className="mt-1 text-xs text-slate-500">PDF only, maximum 15 MB. DWG is intentionally not supported yet.</p>
+          </div>
+        </div>
+        <form className="grid gap-3 sm:grid-cols-2" onSubmit={(event) => { event.preventDefault(); uploadMutation.mutate(event.currentTarget); }}>
+          <input name="projectTitle" required placeholder="Draft project title" className="rounded border border-slate-600 bg-slate-900 px-3 py-2 text-slate-100" />
+          <input name="location" required placeholder="Site / location" className="rounded border border-slate-600 bg-slate-900 px-3 py-2 text-slate-100" />
+          <input name="clientName" placeholder="Client name (optional)" className="rounded border border-slate-600 bg-slate-900 px-3 py-2 text-slate-100" />
+          <input name="drawingFile" required type="file" accept="application/pdf,.pdf" className="rounded border border-slate-600 bg-slate-900 px-3 py-2 text-slate-300" />
+          <Button disabled={uploadMutation.isPending} className="sm:col-span-2 bg-amber-500 text-slate-950 hover:bg-amber-400">
+            <Upload className="mr-2 h-4 w-4" />{uploadMutation.isPending ? "Retaining PDF..." : "Create Draft Drawing Job"}
+          </Button>
+        </form>
+      </div>
+
+      {intakes.length > 0 && (
+        <div className="rounded-lg border border-slate-700 bg-slate-800 p-4">
+          <h3 className="mb-3 font-semibold text-slate-100">Drawing Reviews</h3>
+          <div className="grid gap-2 sm:grid-cols-2">
+            {intakes.map((intake) => (
+              <button key={intake.id} onClick={() => setSelectedId(intake.id)} className={`rounded border p-3 text-left ${selectedId === intake.id ? "border-amber-400 bg-amber-400/10" : "border-slate-600 bg-slate-900/40"}`}>
+                <span className="block font-medium text-slate-100">{intake.job_title}</span>
+                <span className="block text-xs text-slate-400">{intake.original_filename}</span>
+                <span className="mt-2 inline-block text-xs font-semibold text-amber-300">{intake.status.replaceAll("_", " ")} · quote v{intake.latest_quote_version}</span>
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {review && analysis && (
+        <div className="space-y-4 rounded-lg border border-slate-700 bg-slate-800 p-6">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h3 className="text-xl font-bold text-slate-100">Administrator Drawing Review</h3>
+              <p className="text-sm text-slate-400">{review.job_title} · {review.status.replaceAll("_", " ")}</p>
+            </div>
+            <a href={`/api/drawing-intakes/${review.id}/file`} target="_blank" rel="noreferrer" className="inline-flex items-center text-sm text-amber-300 hover:text-amber-200">Open retained PDF <ExternalLink className="ml-1 h-4 w-4" /></a>
+          </div>
+
+          <div className="grid gap-4 lg:grid-cols-2">
+            <ReviewSection title="Detected Rooms, Dimensions & Scale">
+              <p className="mb-2 text-sm text-slate-300">Scale: {analysis.scale.value || "Unresolved"} ({analysis.scale.status})</p>
+              {analysis.rooms.length ? analysis.rooms.map((room: any) => <p key={room.name} className="text-sm text-slate-300">{room.name}: {room.dimensions.length ?? "?"} × {room.dimensions.width ?? "?"} × {room.dimensions.height ?? "?"} {room.dimensions.unit || ""}</p>) : <Empty />}
+            </ReviewSection>
+            <ReviewSection title="Doors, Windows & Symbols">
+              {analysis.openingsAndSymbols.length ? analysis.openingsAndSymbols.map((item: any, index: number) => <p key={index} className="text-sm text-slate-300">{item.kind}: {item.description} {item.quantity ?? "unmeasured"}</p>) : <Empty />}
+            </ReviewSection>
+            <ReviewSection title="Measured Quantities">
+              {analysis.measuredQuantities.length ? analysis.measuredQuantities.map((item: any, index: number) => <p key={index} className="text-sm text-slate-300">{item.description}: {item.quantity} {item.unit}</p>) : <Empty />}
+            </ReviewSection>
+            <ReviewSection title="First-fix & Second-fix Work">
+              {[...firstFix, ...secondFix].length ? <>{firstFix.map((item: any, index: number) => <p key={`f-${index}`} className="text-sm text-slate-300">First fix · {item.roomName}: {item.description}</p>)}{secondFix.map((item: any, index: number) => <p key={`s-${index}`} className="text-sm text-slate-300">Second fix · {item.roomName}: {item.description}</p>)}</> : <Empty />}
+            </ReviewSection>
+            <ReviewSection title="Materials, Labour & Plant">
+              {resources.length ? resources.map((item: any, index: number) => <p key={index} className="text-sm text-slate-300">{item.category}: {item.description}, {item.quantity} {item.unit} @ GBP {item.unitRate}</p>) : <Empty />}
+            </ReviewSection>
+            <ReviewSection title="Assumptions, Allowances & Unresolved">
+              {analysis.assumptions.map((item: any, index: number) => <p key={`a-${index}`} className="text-sm text-slate-300">Assumption: {item.description} ({item.approved ? "approved" : "not approved"})</p>)}
+              {analysis.allowances.map((item: any, index: number) => <p key={`l-${index}`} className="text-sm text-slate-300">Allowance: {item.description} · GBP {item.amount}</p>)}
+              {analysis.unresolvedItems.map((item: any, index: number) => <p key={`u-${index}`} className="text-sm text-rose-300">{item.status}: {item.description}</p>)}
+            </ReviewSection>
+            <ReviewSection title="Client-selected Finishes (Separate)">
+              {analysis.clientSelectedFinishes.length ? analysis.clientSelectedFinishes.map((item: any, index: number) => <p key={index} className="text-sm text-slate-300">{item.description}: {item.selectionStatus}</p>) : <Empty />}
+            </ReviewSection>
+          </div>
+
+          {review.status === "REVIEW_REQUIRED" && (
+            <div className="space-y-3">
+              <label className="block text-sm font-semibold text-slate-200" htmlFor="drawing-review-json">Structured review data</label>
+              <p className="text-xs text-slate-400">Enter only values visible in the drawing or explicitly approved assumptions. Source evidence is mandatory.</p>
+              <textarea id="drawing-review-json" value={reviewJson} onChange={(event) => setReviewJson(event.target.value)} rows={22} className="w-full rounded border border-slate-600 bg-slate-950 p-3 font-mono text-xs text-slate-200" />
+              <div className="flex flex-wrap gap-2">
+                <Button variant="outline" onClick={saveReview} disabled={actionMutation.isPending}>Save Review</Button>
+                <Button onClick={() => actionMutation.mutate({ path: `/api/drawing-intakes/${review.id}/approve` })} disabled={actionMutation.isPending} className="bg-amber-500 text-slate-950 hover:bg-amber-400">Approve & Generate Versioned Budget Quote</Button>
+              </div>
+            </div>
+          )}
+
+          {review.status === "APPROVED" && (
+            <div className="space-y-3 rounded border border-emerald-500/30 bg-emerald-950/20 p-4">
+              <p className="text-sm text-emerald-200">The approved quote is preserved but has not been sent automatically. Record acceptance only after receiving it from the client.</p>
+              <div className="grid gap-2 sm:grid-cols-2">
+                <input value={acceptedBy} onChange={(event) => setAcceptedBy(event.target.value)} placeholder="Client / accepting person" className="rounded border border-slate-600 bg-slate-900 px-3 py-2 text-slate-100" />
+                <input value={acceptanceReference} onChange={(event) => setAcceptanceReference(event.target.value)} placeholder="Acceptance reference (optional)" className="rounded border border-slate-600 bg-slate-900 px-3 py-2 text-slate-100" />
+              </div>
+              <Button disabled={!acceptedBy || actionMutation.isPending} onClick={() => {
+                if (confirm("Record client acceptance and create pending room/work items? This does not allocate contractors or send messages.")) {
+                  actionMutation.mutate({ path: `/api/drawing-intakes/${review.id}/accept`, body: { acceptedBy, acceptanceReference: acceptanceReference || null } });
+                }
+              }}>Record Acceptance & Create Room Workflow</Button>
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
