@@ -88,6 +88,12 @@ async function withServer(admin: boolean, run: (base: string, repository: Memory
   });
   app.use(express.json());
   app.use(createDrawingWorkflowRouter(repository));
+  app.get(["/", "/login"], (_request, response) => {
+    response.type("html").send("<main>Job Tracker sign in</main>");
+  });
+  app.post("/api/simple-admin-login", (_request, response) => {
+    response.json({ reachedLoginHandler: true });
+  });
   const server = app.listen(0, "127.0.0.1");
   await new Promise((resolve) => server.once("listening", resolve));
   const address = server.address() as AddressInfo;
@@ -108,6 +114,22 @@ test("PDF upload route retains the original bytes and creates unresolved analysi
     assert.deepEqual(repository.created[0].buffer, pdf);
     assert.equal(repository.created[0].analysis.extractionEngine, "none-connected");
     assert.equal(repository.created[0].analysis.rooms.length, 0);
+  });
+});
+
+test("drawing authentication preserves public sign-in routes and protects drawing records", async () => {
+  await withServer(false, async (base) => {
+    for (const path of ["/", "/login"]) {
+      const response = await fetch(base + path);
+      assert.equal(response.status, 200, path);
+      assert.match(await response.text(), /Job Tracker sign in/);
+    }
+    const login = await fetch(base + "/api/simple-admin-login", { method: "POST" });
+    assert.deepEqual(await login.json(), { reachedLoginHandler: true });
+    assert.equal((await fetch(base + "/api/drawing-intakes/capabilities")).status, 200);
+    for (const path of ["/api/drawing-intakes", "/api/drawing-intakes/example/file"]) {
+      assert.equal((await fetch(base + path)).status, 401, path);
+    }
   });
 });
 

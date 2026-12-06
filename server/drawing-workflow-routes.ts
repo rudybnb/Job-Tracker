@@ -35,7 +35,7 @@ export function createDrawingWorkflowRouter(repository: DrawingWorkflowRepositor
   router.get("/api/drawing-intakes/capabilities", (_request, response) => {
     response.json({ pdf: true, dwg: false, extractionEngineConnected: false, maxPdfBytes: MAX_PDF_BYTES });
   });
-  router.use(requireAdmin as RequestHandler);
+  router.use("/api/drawing-intakes", requireAdmin as RequestHandler);
 
   router.get("/api/drawing-intakes", async (_request, response) => {
     try { response.json(await repository.list()); } catch (error) { sendError(response, error); }
