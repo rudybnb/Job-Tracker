@@ -185,3 +185,62 @@ test("acceptance conversion changes only scope records and explicitly reports no
   assert.match(repository, /paymentsTriggered: 0/);
   assert.doesNotMatch(repository, /INSERT INTO (job_assignments|contractor_payments|contractor_messages)/i);
 });
+
+function packForm(pdfs: Array<{ name: string; bytes: Buffer }>) {
+  const form = new FormData();
+  form.append("projectTitle", "Three-sheet extension test");
+  form.append("location", "Synthetic site");
+  for (const { name, bytes } of pdfs) {
+    form.append("drawingFile", new Blob([Uint8Array.from(bytes)], { type: "application/pdf" }), name);
+  }
+  return form;
+}
+const fixturePdf = (name: string) => ({ name: `${name}.pdf`, bytes: Buffer.from(`%PDF-1.4\n${name}\n%%EOF`) });
+
+test("one upload captures all three original PDFs in exactly one unresolved draft", async () => {
+  await withServer(true, async (base, repository) => {
+    const sheets = ["Existing", "Proposed", "Roof"].map(fixturePdf);
+    const response = await fetch(base + "/api/drawing-intakes", { method: "POST", body: packForm(sheets) });
+    assert.equal(response.status, 201);
+    assert.equal(repository.created.length, 1);
+    const draft = repository.created[0];
+    assert.deepEqual([draft, ...draft.additionalFiles!].map(file => [file.filename, file.buffer]),
+      sheets.map(sheet => [sheet.name, sheet.bytes]));
+    assert.deepEqual(draft.analysis.workItems, []);
+  });
+});
+
+test("a mixed pack or a duplicate PDF creates no partial draft", async () => {
+  await withServer(true, async (base, repository) => {
+    const existing = fixturePdf("Existing");
+    for (const sheets of [
+      [existing, { name: "Unsupported.dwg", bytes: Buffer.from("not a PDF") }],
+      [existing, { ...existing, name: "Renamed.pdf" }],
+    ]) {
+      const response = await fetch(base + "/api/drawing-intakes", { method: "POST", body: packForm(sheets) });
+      assert.equal(response.status, 400);
+    }
+    assert.equal(repository.created.length, 0);
+  });
+});
+
+test("pack count, per-file size, and combined size reject the entire upload", async () => {
+  await withServer(true, async (base, repository) => {
+    const fileOfSize = (size: number, id: number) => {
+      const bytes = Buffer.alloc(size);
+      bytes.write(`%PDF-1.4 ${id}`);
+      return { name: `Scale-${id}.pdf`, bytes };
+    };
+    const mib = 1024 * 1024;
+    for (const [sheets, error] of [
+      [Array.from({ length: 11 }, (_, i) => fixturePdf(String(i))), /at most 10/],
+      [[fileOfSize(16 * mib, 1)], /15 MB/],
+      [Array.from({ length: 4 }, (_, i) => fileOfSize(13 * mib, i)), /50 MB/],
+    ] as const) {
+      const response = await fetch(base + "/api/drawing-intakes", { method: "POST", body: packForm(sheets) });
+      assert.equal(response.status, 400);
+      assert.match((await response.json()).error, error);
+    }
+    assert.equal(repository.created.length, 0);
+  });
+});

@@ -9,13 +9,17 @@ export class DrawingWorkflowError extends Error {
   }
 }
 
-export interface CreateDrawingDraftInput {
-  projectTitle: string;
-  location: string;
-  clientName?: string | null;
+export interface DrawingPdf {
   filename: string;
   mimeType: string;
   buffer: Buffer;
+}
+
+export interface CreateDrawingDraftInput extends DrawingPdf {
+  projectTitle: string;
+  location: string;
+  clientName?: string | null;
+  additionalFiles?: DrawingPdf[];
   analysis: DrawingAnalysis;
 }
 
@@ -23,7 +27,7 @@ export interface DrawingWorkflowRepository {
   createDraft(input: CreateDrawingDraftInput): Promise<unknown>;
   list(): Promise<unknown[]>;
   get(id: string): Promise<any | null>;
-  getFile(id: string): Promise<{ filename: string; mimeType: string; buffer: Buffer } | null>;
+  getFile(id: string, position?: number): Promise<{ filename: string; mimeType: string; buffer: Buffer } | null>;
   updateAnalysis(id: string, analysis: DrawingAnalysis): Promise<unknown>;
   approve(id: string, approvedBy: string): Promise<unknown>;
   acceptAndConvert(id: string, acceptedBy: string, acceptanceReference: string | null): Promise<unknown>;
@@ -33,12 +37,30 @@ export class PostgresDrawingWorkflowRepository implements DrawingWorkflowReposit
   constructor(private readonly sql: Sql) {}
 
   async createDraft(input: CreateDrawingDraftInput): Promise<unknown> {
-    const hash = createHash("sha256").update(input.buffer).digest("hex");
+    const files = [input, ...(input.additionalFiles ?? [])].map((file) => ({
+      ...file, hash: createHash("sha256").update(file.buffer).digest("hex"),
+    }));
+    const hashes = files.map((file) => file.hash).sort();
+    if (new Set(hashes).size !== files.length) {
+      throw new DrawingWorkflowError("The same PDF is in this pack more than once. Select each sheet once.");
+    }
+    const hash = files[0].hash;
+    const packHash = createHash("sha256").update(JSON.stringify(hashes)).digest("hex");
+    const packKey = createHash("sha256").update(JSON.stringify([
+      input.projectTitle.trim().toLowerCase(), input.location.trim().toLowerCase(),
+      (input.clientName ?? "").trim().toLowerCase(), packHash,
+    ])).digest("hex");
     const dueDate = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
     return this.sql.begin(async (tx) => {
+      // Serialize retries for this exact set of PDF bytes and job metadata.
+      await tx`SELECT pg_advisory_xact_lock(hashtextextended(${packKey}, 0))`;
+      const [prior] = await tx`
+        SELECT id, job_id, status FROM drawing_intake WHERE pack_key = ${packKey}
+      `;
+      if (prior) return { ...prior, reused: true, file_count: files.length };
       const [job] = await tx`
         INSERT INTO jobs (title, client_name, description, location, status, due_date, notes, external_source)
-        VALUES (${input.projectTitle}, ${input.clientName || null}, 'Drawing-led draft pending administrator review', ${input.location}, 'pending', ${dueDate}, ${`Draft created from retained PDF drawing: ${input.filename}. No measurements or quote have been auto-approved.`}, 'PDF_DRAWING')
+        VALUES (${input.projectTitle}, ${input.clientName || null}, 'Drawing-led draft pending administrator review', ${input.location}, 'pending', ${dueDate}, ${`Draft created from ${files.length} retained drawing PDF(s). No measurements or quote have been auto-approved.`}, 'PDF_DRAWING')
         RETURNING id, title, client_name, location, status, due_date
       `;
       const [sourceImport] = await tx`
@@ -47,23 +69,34 @@ export class PostgresDrawingWorkflowRepository implements DrawingWorkflowReposit
           revision_number, is_current_revision, parser_version, status, review_status,
           reason_code, review_reason, source_metadata
         ) VALUES (
-          ${job.id}, 'PDF', 'drawing-pdf', ${input.filename}, ${hash},
+          ${job.id}, 'PDF', 'drawing-pdf', ${input.filename}, ${files.length === 1 ? hash : packHash},
           1, false, 'manual-review-v1', 'RECEIVED', 'UNRESOLVED',
           'NO_EXTRACTION_ENGINE',
           'No PDF drawing extraction engine is connected; administrator review is required.',
-          ${this.sql.json({ retainedIn: "drawing_intake", mimeType: input.mimeType, fileSize: input.buffer.length })}
+          ${this.sql.json({ retainedIn: "drawing_intake", mimeType: input.mimeType, fileSize: input.buffer.length, fileCount: files.length })}
         ) RETURNING id
       `;
       const [intake] = await tx`
         INSERT INTO drawing_intake (
           job_id, source_import_id, original_filename, mime_type, file_size,
-          source_hash, original_file_base64, analysis
+          source_hash, original_file_base64, analysis, pack_key
         ) VALUES (
           ${job.id}, ${sourceImport.id}, ${input.filename}, ${input.mimeType}, ${input.buffer.length},
-          ${hash}, ${input.buffer.toString("base64")}, ${this.sql.json(input.analysis)}
+          ${hash}, ${input.buffer.toString("base64")}, ${this.sql.json(input.analysis)}, ${packKey}
         ) RETURNING id, job_id, source_import_id, original_filename, mime_type, file_size, source_hash, status, analysis, created_at, updated_at
       `;
-      return { ...intake, job, quoteVersions: [] };
+      for (let index = 1; index < files.length; index++) {
+        const file = files[index];
+        await tx`
+          INSERT INTO drawing_intake_file (
+            drawing_intake_id, position, original_filename, mime_type, file_size, source_hash, original_file_base64
+          ) VALUES (
+            ${intake.id}, ${index + 1}, ${file.filename}, ${file.mimeType}, ${file.buffer.length},
+            ${file.hash}, ${file.buffer.toString("base64")}
+          )
+        `;
+      }
+      return { ...intake, job, quoteVersions: [], reused: false, file_count: files.length };
     });
   }
 
@@ -71,6 +104,7 @@ export class PostgresDrawingWorkflowRepository implements DrawingWorkflowReposit
     const rows = await this.sql`
       SELECT d.id, d.job_id, d.original_filename, d.file_size, d.status, d.created_at, d.updated_at,
              j.title AS job_title, j.client_name, j.location,
+             (1 + (SELECT count(*) FROM drawing_intake_file f WHERE f.drawing_intake_id = d.id))::int AS file_count,
              COALESCE((SELECT max(q.version_number) FROM budget_quote_version q WHERE q.drawing_intake_id = d.id), 0)::int AS latest_quote_version
       FROM drawing_intake d
       JOIN jobs j ON j.id = d.job_id
@@ -93,13 +127,21 @@ export class PostgresDrawingWorkflowRepository implements DrawingWorkflowReposit
              approved_by, approved_at, accepted_by, accepted_at, acceptance_reference, created_at
       FROM budget_quote_version WHERE drawing_intake_id = ${id} ORDER BY version_number DESC
     `;
-    return { ...intake, quoteVersions };
+    const extras = await this.sql`
+      SELECT position, original_filename, file_size, source_hash
+      FROM drawing_intake_file WHERE drawing_intake_id = ${id} ORDER BY position
+    `;
+    return { ...intake, quoteVersions, files: [
+      { position: 1, original_filename: intake.original_filename, file_size: intake.file_size, source_hash: intake.source_hash },
+      ...extras,
+    ] };
   }
 
-  async getFile(id: string) {
-    const [row] = await this.sql`
-      SELECT original_filename, mime_type, original_file_base64 FROM drawing_intake WHERE id = ${id}
-    `;
+  async getFile(id: string, position = 1) {
+    const [row] = position === 1
+      ? await this.sql`SELECT original_filename, mime_type, original_file_base64 FROM drawing_intake WHERE id = ${id}`
+      : await this.sql`SELECT original_filename, mime_type, original_file_base64
+          FROM drawing_intake_file WHERE drawing_intake_id = ${id} AND position = ${position}`;
     if (!row) return null;
     return { filename: row.original_filename, mimeType: row.mime_type, buffer: Buffer.from(row.original_file_base64, "base64") };
   }

@@ -3,6 +3,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { FileSearch, Upload, ExternalLink } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { useToast } from "@/hooks/use-toast";
+import { MAX_DRAWING_PDFS, MAX_DRAWING_PACK_BYTES, MAX_PDF_BYTES } from "@shared/drawing-pack-limits";
 
 type IntakeSummary = {
   id: string;
@@ -11,10 +12,12 @@ type IntakeSummary = {
   original_filename: string;
   status: string;
   latest_quote_version: number;
+  file_count?: number;
 };
 
 type DrawingReview = IntakeSummary & {
   analysis: any;
+  files?: Array<{ position: number; original_filename: string; file_size: number }>;
   quoteVersions: Array<{ id: string; version_number: number; status: string; totals: Record<string, number> }>;
 };
 
@@ -40,6 +43,8 @@ function Empty() {
 export default function DrawingUploadReview() {
   const { toast } = useToast();
   const queryClient = useQueryClient();
+  const [selectedFiles, setSelectedFiles] = useState<File[]>([]);
+  const [fileError, setFileError] = useState("");
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [reviewJson, setReviewJson] = useState("");
   const [acceptedBy, setAcceptedBy] = useState("");
@@ -61,11 +66,12 @@ export default function DrawingUploadReview() {
   };
 
   const uploadMutation = useMutation({
-    mutationFn: async (form: HTMLFormElement) => responseJson(await fetch("/api/drawing-intakes", { method: "POST", body: new FormData(form) })),
+    mutationFn: async (form: FormData) => responseJson(await fetch("/api/drawing-intakes", { method: "POST", body: form })),
     onSuccess: async (body: any) => {
       setSelectedId(body.id);
       await refresh();
-      toast({ title: "Draft drawing job created", description: "The PDF is retained. No measurements or quote were invented." });
+      toast({ title: body.reused ? "Existing draft opened" : "Draft drawing job created",
+        description: `${body.file_count ?? 1} PDF(s) saved together for manual review. No automatic pricing.` });
     },
     onError: (error: Error) => toast({ title: "PDF upload failed", description: error.message, variant: "destructive" }),
   });
@@ -91,6 +97,17 @@ export default function DrawingUploadReview() {
     }
   };
 
+  function chooseFiles(files: File[]) {
+    setSelectedFiles(files);
+    const wrongType = files.find((file) => !file.name.toLowerCase().endsWith(".pdf"));
+    const oversized = files.find((file) => file.size > MAX_PDF_BYTES);
+    setFileError(wrongType ? `"${wrongType.name}" is not a PDF.`
+      : oversized ? `"${oversized.name}" exceeds 15 MB.`
+      : files.length > MAX_DRAWING_PDFS ? `Choose at most ${MAX_DRAWING_PDFS} PDFs.`
+      : files.reduce((sum, file) => sum + file.size, 0) > MAX_DRAWING_PACK_BYTES
+        ? "Together the PDFs exceed 50 MB. Select a smaller pack." : "");
+  }
+
   const analysis = review?.analysis;
   const firstFix = analysis?.workItems?.filter((item: any) => item.stage === "FIRST_FIX") || [];
   const secondFix = analysis?.workItems?.filter((item: any) => item.stage === "SECOND_FIX") || [];
@@ -102,18 +119,29 @@ export default function DrawingUploadReview() {
         <div className="mb-4 flex items-start gap-3">
           <FileSearch className="mt-1 h-6 w-6 text-amber-400" />
           <div>
-            <h2 className="text-xl font-bold text-amber-400">Start From PDF Drawings</h2>
-            <p className="mt-1 text-sm text-slate-300">Creates a draft job and retains the original PDF. Automatic recognition is not connected, so all scope starts unresolved and requires administrator evidence.</p>
-            <p className="mt-1 text-xs text-slate-500">PDF only, maximum 15 MB. DWG is intentionally not supported yet.</p>
+            <h2 className="text-xl font-bold text-amber-400">Upload PDF Drawing Pack</h2>
+            <p className="mt-1 text-sm text-slate-300">Select all the PDFs for one job together. JobTracker keeps the original sheets in one draft for manual review. Automatic drawing reading and pricing are not connected.</p>
+            <p className="mt-1 text-xs text-slate-500">PDF only · Up to {MAX_DRAWING_PDFS} files · 15 MB per file · 50 MB total</p>
           </div>
         </div>
-        <form className="grid gap-3 sm:grid-cols-2" onSubmit={(event) => { event.preventDefault(); uploadMutation.mutate(event.currentTarget); }}>
+        <form className="grid gap-3 sm:grid-cols-2" onSubmit={(event) => { event.preventDefault(); if (!fileError && selectedFiles.length && !uploadMutation.isPending) uploadMutation.mutate(new FormData(event.currentTarget)); }}>
           <input name="projectTitle" required placeholder="Draft project title" className="rounded border border-slate-600 bg-slate-900 px-3 py-2 text-slate-100" />
           <input name="location" required placeholder="Site / location" className="rounded border border-slate-600 bg-slate-900 px-3 py-2 text-slate-100" />
           <input name="clientName" placeholder="Client name (optional)" className="rounded border border-slate-600 bg-slate-900 px-3 py-2 text-slate-100" />
-          <input name="drawingFile" required type="file" accept="application/pdf,.pdf" className="rounded border border-slate-600 bg-slate-900 px-3 py-2 text-slate-300" />
-          <Button disabled={uploadMutation.isPending} className="sm:col-span-2 bg-amber-500 text-slate-950 hover:bg-amber-400">
-            <Upload className="mr-2 h-4 w-4" />{uploadMutation.isPending ? "Retaining PDF..." : "Create Draft Drawing Job"}
+          <label className="block min-w-0 text-sm text-slate-300">
+            <span className="mb-1 block">Choose PDF drawings</span>
+            <input name="drawingFile" required type="file" multiple accept="application/pdf,.pdf"
+              disabled={uploadMutation.isPending} onChange={(event) => chooseFiles(Array.from(event.currentTarget.files ?? []))}
+              className="w-full rounded border border-slate-600 bg-slate-900 px-3 py-2 text-slate-300" />
+          </label>
+          {selectedFiles.length > 0 && <div className="min-w-0 rounded border border-slate-700 p-3 text-sm text-slate-300 sm:col-span-2">
+            <p className="font-medium">{selectedFiles.length} PDF file(s) selected</p>
+            <ul className="mt-1 list-inside list-disc">{selectedFiles.slice(0, MAX_DRAWING_PDFS).map((file, index) =>
+              <li key={index} className="break-all">{file.name}</li>)}</ul>
+          </div>}
+          {fileError && <p role="alert" className="text-sm text-red-300 sm:col-span-2">{fileError}</p>}
+          <Button disabled={uploadMutation.isPending || !!fileError || selectedFiles.length === 0} className="sm:col-span-2 bg-amber-500 text-slate-950 hover:bg-amber-400">
+            <Upload className="mr-2 h-4 w-4" />{uploadMutation.isPending ? "Saving drawing pack..." : "Create Draft Drawing Job"}
           </Button>
         </form>
       </div>
@@ -125,7 +153,7 @@ export default function DrawingUploadReview() {
             {intakes.map((intake) => (
               <button key={intake.id} onClick={() => setSelectedId(intake.id)} className={`rounded border p-3 text-left ${selectedId === intake.id ? "border-amber-400 bg-amber-400/10" : "border-slate-600 bg-slate-900/40"}`}>
                 <span className="block font-medium text-slate-100">{intake.job_title}</span>
-                <span className="block text-xs text-slate-400">{intake.original_filename}</span>
+                <span className="block text-xs text-slate-400">{(intake.file_count ?? 1) > 1 ? `${intake.file_count} PDF drawings` : intake.original_filename}</span>
                 <span className="mt-2 inline-block text-xs font-semibold text-amber-300">{intake.status.replaceAll("_", " ")} · quote v{intake.latest_quote_version}</span>
               </button>
             ))}
@@ -140,8 +168,16 @@ export default function DrawingUploadReview() {
               <h3 className="text-xl font-bold text-slate-100">Administrator Drawing Review</h3>
               <p className="text-sm text-slate-400">{review.job_title} · {review.status.replaceAll("_", " ")}</p>
             </div>
-            <a href={`/api/drawing-intakes/${review.id}/file`} target="_blank" rel="noreferrer" className="inline-flex items-center text-sm text-amber-300 hover:text-amber-200">Open retained PDF <ExternalLink className="ml-1 h-4 w-4" /></a>
           </div>
+          <ReviewSection title="Original Drawing Files">
+            <ul className="space-y-1">
+              {(review.files ?? [{ position: 1, original_filename: review.original_filename }]).map((file) =>
+                <li key={file.position}><a href={`/api/drawing-intakes/${review.id}/file/${file.position}`} target="_blank" rel="noreferrer"
+                  className="inline-flex max-w-full items-center break-all text-sm text-amber-300 hover:text-amber-200">
+                  {file.original_filename}<ExternalLink aria-hidden="true" className="ml-1 h-4 w-4 shrink-0" />
+                </a></li>)}
+            </ul>
+          </ReviewSection>
 
           <div className="grid gap-4 lg:grid-cols-2">
             <ReviewSection title="Detected Rooms, Dimensions & Scale">

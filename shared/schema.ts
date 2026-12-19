@@ -1,5 +1,5 @@
 import { sql } from "drizzle-orm";
-import { pgTable, text, varchar, timestamp, date, pgEnum, boolean, uuid, integer, numeric, jsonb, bigint, index, uniqueIndex, check, doublePrecision, type AnyPgColumn } from "drizzle-orm/pg-core";
+import { primaryKey, pgTable, text, varchar, timestamp, date, pgEnum, boolean, uuid, integer, numeric, jsonb, bigint, index, uniqueIndex, check, doublePrecision, type AnyPgColumn } from "drizzle-orm/pg-core";
 import { createInsertSchema } from "drizzle-zod";
 import { z } from "zod";
 
@@ -145,6 +145,7 @@ export const drawingIntakes = pgTable("drawing_intake", {
   fileSize: integer("file_size").notNull(),
   sourceHash: varchar("source_hash", { length: 64 }).notNull(),
   originalFileBase64: text("original_file_base64").notNull(),
+  packKey: varchar("pack_key", { length: 64 }),
   status: text("status").notNull().default("REVIEW_REQUIRED"),
   analysis: jsonb("analysis").notNull(),
   approvedBy: text("approved_by"),
@@ -156,6 +157,7 @@ export const drawingIntakes = pgTable("drawing_intake", {
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
 }, (table) => [
+  uniqueIndex("drawing_intake_pack_key_unique").on(table.packKey),
   uniqueIndex("drawing_intake_source_import_unique").on(table.sourceImportId),
   index("drawing_intake_job_status_idx").on(table.jobId, table.status),
   check("drawing_intake_file_size_positive", sql`${table.fileSize} > 0`),
@@ -163,6 +165,21 @@ export const drawingIntakes = pgTable("drawing_intake", {
   check("drawing_intake_status_check", sql`${table.status} IN ('REVIEW_REQUIRED', 'APPROVED', 'ACCEPTED', 'CONVERTED')`),
   check("drawing_intake_approval_guard", sql`${table.status} = 'REVIEW_REQUIRED' OR (${table.approvedBy} IS NOT NULL AND ${table.approvedAt} IS NOT NULL)`),
   check("drawing_intake_acceptance_guard", sql`${table.status} NOT IN ('ACCEPTED', 'CONVERTED') OR (${table.acceptedBy} IS NOT NULL AND ${table.acceptedAt} IS NOT NULL)`),
+]);
+
+export const drawingIntakeFiles = pgTable("drawing_intake_file", {
+  drawingIntakeId: uuid("drawing_intake_id").notNull().references(() => drawingIntakes.id, { onDelete: "restrict" }),
+  position: integer("position").notNull(),
+  originalFilename: text("original_filename").notNull(),
+  mimeType: text("mime_type").notNull(),
+  fileSize: integer("file_size").notNull(),
+  sourceHash: varchar("source_hash", { length: 64 }).notNull(),
+  originalFileBase64: text("original_file_base64").notNull(),
+}, (table) => [
+  primaryKey({ columns: [table.drawingIntakeId, table.position] }),
+  check("drawing_intake_file_position_check", sql`${table.position} > 1`),
+  check("drawing_intake_file_size_check", sql`${table.fileSize} > 0`),
+  check("drawing_intake_file_source_hash_check", sql`${table.sourceHash} ~ '^[0-9a-f]{64}$'`),
 ]);
 
 export const budgetQuoteVersions = pgTable("budget_quote_version", {

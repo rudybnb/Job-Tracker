@@ -1,12 +1,44 @@
 import express, { type RequestHandler } from "express";
 import multer from "multer";
+import { createHash } from "node:crypto";
+import { MAX_DRAWING_PDFS, MAX_DRAWING_PACK_BYTES, MAX_PDF_BYTES } from "@shared/drawing-pack-limits";
 import { z } from "zod";
 import { createUnresolvedDrawingAnalysis, drawingAnalysisSchema } from "@shared/drawing-workflow";
 import { requireAdmin } from "./integration-review-route.ts";
 import { DrawingWorkflowError, type DrawingWorkflowRepository } from "./drawing-workflow-repository.ts";
 
-const MAX_PDF_BYTES = 15 * 1024 * 1024;
-const pdfUpload = multer({ storage: multer.memoryStorage(), limits: { fileSize: MAX_PDF_BYTES, files: 1 } });
+// Enforce the combined limit while reading, not after all PDFs are buffered.
+const requestBytes = new WeakMap<express.Request, number>();
+const storage: multer.StorageEngine = {
+  _handleFile(request, file, done) {
+    const chunks: Buffer[] = [];
+    let size = 0;
+    const onData = (chunk: Buffer) => {
+      const total = (requestBytes.get(request) ?? 0) + chunk.length;
+      if (total > MAX_DRAWING_PACK_BYTES) {
+        cleanup();
+        done(new DrawingWorkflowError("Together the PDFs exceed the 50 MB drawing-pack limit."));
+        return;
+      }
+      requestBytes.set(request, total);
+      chunks.push(chunk);
+      size += chunk.length;
+    };
+    const cleanup = () => {
+      file.stream.off("data", onData);
+      file.stream.off("end", onEnd);
+    };
+    const onEnd = () => { cleanup(); done(null, { buffer: Buffer.concat(chunks, size), size }); };
+    file.stream.on("data", onData);
+    file.stream.once("end", onEnd);
+  },
+  _removeFile(_request, file, done) {
+    delete (file as Partial<Express.Multer.File>).buffer;
+    done(null);
+  },
+};
+const pdfUpload = multer({ storage, limits: { fileSize: MAX_PDF_BYTES, files: MAX_DRAWING_PDFS, fields: 3, fieldSize: 4096 } })
+  .array("drawingFile", MAX_DRAWING_PDFS);
 
 function actorName(request: express.Request): string {
   const session = request.session as any;
@@ -19,11 +51,12 @@ function sendError(response: express.Response, error: unknown): void {
     return;
   }
   if (error instanceof z.ZodError) {
-    response.status(400).json({ error: "Invalid drawing review data.", details: error.issues });
+    response.status(400).json({ error: "Invalid drawing review data.", details: error.issues.map((issue) => issue.message) });
     return;
   }
   if (error instanceof multer.MulterError) {
-    response.status(400).json({ error: error.code === "LIMIT_FILE_SIZE" ? "PDF exceeds the 15 MB limit." : error.message });
+    response.status(400).json({ error: error.code === "LIMIT_FILE_SIZE" ? "A PDF exceeds the 15 MB per-file limit."
+      : error.code === "LIMIT_FILE_COUNT" ? "Choose at most 10 PDFs per pack." : error.message });
     return;
   }
   console.error("Drawing workflow error:", error);
@@ -33,7 +66,7 @@ function sendError(response: express.Response, error: unknown): void {
 export function createDrawingWorkflowRouter(repository: DrawingWorkflowRepository) {
   const router = express.Router();
   router.get("/api/drawing-intakes/capabilities", (_request, response) => {
-    response.json({ pdf: true, dwg: false, extractionEngineConnected: false, maxPdfBytes: MAX_PDF_BYTES });
+    response.json({ pdf: true, dwg: false, extractionEngineConnected: false, maxPdfBytes: MAX_PDF_BYTES, maxPdfFiles: MAX_DRAWING_PDFS, maxPackBytes: MAX_DRAWING_PACK_BYTES });
   });
   router.use("/api/drawing-intakes", requireAdmin as RequestHandler);
 
@@ -41,27 +74,40 @@ export function createDrawingWorkflowRouter(repository: DrawingWorkflowRepositor
     try { response.json(await repository.list()); } catch (error) { sendError(response, error); }
   });
 
-  router.post("/api/drawing-intakes", pdfUpload.single("drawingFile"), async (request, response) => {
-    try {
-      if (!request.file) throw new DrawingWorkflowError("A PDF drawing is required.");
-      const isPdf = request.file.originalname.toLowerCase().endsWith(".pdf")
-        && request.file.buffer.subarray(0, 5).toString("ascii") === "%PDF-";
-      if (!isPdf) throw new DrawingWorkflowError("Only a valid PDF drawing is supported. DWG support is not connected.");
-      const metadata = z.object({
-        projectTitle: z.string().trim().min(1),
-        location: z.string().trim().min(1),
-        clientName: z.string().trim().optional(),
-      }).parse(request.body);
-      const result = await repository.createDraft({
-        ...metadata,
-        clientName: metadata.clientName || null,
-        filename: request.file.originalname,
-        mimeType: "application/pdf",
-        buffer: request.file.buffer,
-        analysis: createUnresolvedDrawingAnalysis(),
-      });
-      response.status(201).json(result);
-    } catch (error) { sendError(response, error); }
+  router.post("/api/drawing-intakes", (request, response) => {
+    pdfUpload(request, response, async (uploadError) => {
+      try {
+        if (uploadError) throw uploadError;
+        const files = request.files as Express.Multer.File[] | undefined;
+        if (!files?.length) throw new DrawingWorkflowError("Choose at least one PDF drawing.");
+        const hashes = new Set<string>();
+        const drawings = files.map((file) => {
+          const isPdf = file.originalname.toLowerCase().endsWith(".pdf")
+            && file.buffer.subarray(0, 5).toString("ascii") === "%PDF-";
+          if (!isPdf) throw new DrawingWorkflowError(`"${file.originalname}" is not a supported PDF drawing.`);
+          const hash = createHash("sha256").update(file.buffer).digest("hex");
+          if (hashes.has(hash)) throw new DrawingWorkflowError(`"${file.originalname}" duplicates another PDF in this pack.`);
+          hashes.add(hash);
+          // Multer's default header decoding is Latin-1; browser file uploads send UTF-8.
+          const decoded = Buffer.from(file.originalname, "latin1").toString("utf8");
+          return {
+            filename: decoded.includes("�") ? file.originalname : decoded,
+            mimeType: "application/pdf", buffer: file.buffer,
+          };
+        });
+        const metadata = z.object({
+          projectTitle: z.string().trim().min(1, "Enter a project title."),
+          location: z.string().trim().min(1, "Enter a site or location."),
+          clientName: z.string().trim().optional(),
+        }).parse(request.body);
+        const [first, ...additionalFiles] = drawings;
+        const result = await repository.createDraft({
+          ...metadata, clientName: metadata.clientName || null,
+          ...first, additionalFiles, analysis: createUnresolvedDrawingAnalysis(),
+        });
+        response.status((result as { reused?: boolean }).reused ? 200 : 201).json(result);
+      } catch (error) { sendError(response, error); }
+    });
   });
 
   router.get("/api/drawing-intakes/:id", async (request, response) => {
@@ -72,11 +118,15 @@ export function createDrawingWorkflowRouter(repository: DrawingWorkflowRepositor
     } catch (error) { sendError(response, error); }
   });
 
-  router.get("/api/drawing-intakes/:id/file", async (request, response) => {
+  router.get("/api/drawing-intakes/:id/file/:position?", async (request, response) => {
     try {
-      const result = await repository.getFile(request.params.id);
+      const position = request.params.position ?? "1";
+      if (!/^(?:[1-9]|10)$/.test(position)) return response.status(404).json({ error: "Drawing file not found." });
+      const result = await repository.getFile(request.params.id, Number(position));
       if (!result) return response.status(404).json({ error: "Drawing file not found." });
       response.setHeader("Content-Type", result.mimeType);
+      response.setHeader("X-Content-Type-Options", "nosniff");
+      response.setHeader("Cache-Control", "private, no-store");
       response.setHeader("Content-Disposition", `inline; filename*=UTF-8''${encodeURIComponent(result.filename)}`);
       response.send(result.buffer);
     } catch (error) { sendError(response, error); }
