@@ -1,9 +1,16 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { FileSearch, Upload, ExternalLink } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { useToast } from "@/hooks/use-toast";
+import { readDrawingDetails } from "@/lib/read-drawing-details";
+import type { DetailField } from "@shared/drawing-title-block";
 import { MAX_DRAWING_PDFS, MAX_DRAWING_PACK_BYTES, MAX_PDF_BYTES } from "@shared/drawing-pack-limits";
+
+const DETAIL_LABELS: Record<DetailField, string> = {
+  projectTitle: "Project title", location: "Site address", clientName: "Client name",
+};
+const DETAIL_KEYS: DetailField[] = ["projectTitle", "location", "clientName"];
 
 type IntakeSummary = {
   id: string;
@@ -43,6 +50,13 @@ function Empty() {
 export default function DrawingUploadReview() {
   const { toast } = useToast();
   const queryClient = useQueryClient();
+  const formRef = useRef<HTMLFormElement | null>(null);
+  const pendingRead = useRef<AbortController | null>(null);
+  const applied = useRef<Partial<Record<DetailField, string>>>({});
+  const [reading, setReading] = useState(false);
+  const [suggestions, setSuggestions] = useState<Awaited<ReturnType<typeof readDrawingDetails>> | null>(null);
+  const [readMessage, setReadMessage] = useState("");
+  useEffect(() => () => pendingRead.current?.abort(), []);
   const [selectedFiles, setSelectedFiles] = useState<File[]>([]);
   const [fileError, setFileError] = useState("");
   const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -97,15 +111,59 @@ export default function DrawingUploadReview() {
     }
   };
 
+  function fieldInput(field: DetailField) {
+    return formRef.current?.elements.namedItem(field) as HTMLInputElement | null;
+  }
+
   function chooseFiles(files: File[]) {
+    pendingRead.current?.abort();
+    setReading(false);
+    setSuggestions(null);
+    setReadMessage("");
+    // Don't carry an old pack's suggestions to a new pack or erase user's edits.
+    for (const field of DETAIL_KEYS) {
+      const input = fieldInput(field);
+      if (input && input.value === applied.current[field]) input.value = "";
+    }
+    applied.current = {};
     setSelectedFiles(files);
     const wrongType = files.find((file) => !file.name.toLowerCase().endsWith(".pdf"));
     const oversized = files.find((file) => file.size > MAX_PDF_BYTES);
-    setFileError(wrongType ? `"${wrongType.name}" is not a PDF.`
+    const error = wrongType ? `"${wrongType.name}" is not a PDF.`
       : oversized ? `"${oversized.name}" exceeds 15 MB.`
       : files.length > MAX_DRAWING_PDFS ? `Choose at most ${MAX_DRAWING_PDFS} PDFs.`
       : files.reduce((sum, file) => sum + file.size, 0) > MAX_DRAWING_PACK_BYTES
-        ? "Together the PDFs exceed 50 MB. Select a smaller pack." : "");
+        ? "Together the PDFs exceed 50 MB. Select a smaller pack." : "";
+    setFileError(error);
+    if (error || !files.length) return;
+    const controller = new AbortController();
+    pendingRead.current = controller;
+    setReading(true);
+    void readDrawingDetails(files, controller.signal).then(result => {
+      if (!controller.signal.aborted) setSuggestions(result);
+    }).catch(() => {
+      if (!controller.signal.aborted) setReadMessage("Could not read the drawing text. Enter the details manually to continue.");
+    }).finally(() => {
+      if (!controller.signal.aborted) setReading(false);
+    });
+  }
+
+  const conflicts = suggestions && DETAIL_KEYS.some(field => suggestions.fields[field].length > 1);
+  const found = suggestions && DETAIL_KEYS.some(field => suggestions.fields[field].length > 0);
+
+  function useSuggestedDetails() {
+    if (!suggestions || conflicts) return;
+    let count = 0;
+    for (const field of DETAIL_KEYS) {
+      const input = fieldInput(field);
+      const value = suggestions.fields[field][0]?.value;
+      if (input && !input.value.trim() && value) {
+        input.value = value;
+        applied.current[field] = value;
+        count++;
+      }
+    }
+    setReadMessage(count ? "Suggestions filled in. Check the fields before creating the draft." : "No empty fields to fill. Details you typed were kept.");
   }
 
   const analysis = review?.analysis;
@@ -120,11 +178,11 @@ export default function DrawingUploadReview() {
           <FileSearch className="mt-1 h-6 w-6 text-amber-400" />
           <div>
             <h2 className="text-xl font-bold text-amber-400">Upload PDF Drawing Pack</h2>
-            <p className="mt-1 text-sm text-slate-300">Select all the PDFs for one job together. JobTracker keeps the original sheets in one draft for manual review. Automatic drawing reading and pricing are not connected.</p>
+            <p className="mt-1 text-sm text-slate-300">Select all the PDFs for one job. Check the suggested title-block details before saving. Measurements and pricing still need manual review.</p>
             <p className="mt-1 text-xs text-slate-500">PDF only · Up to {MAX_DRAWING_PDFS} files · 15 MB per file · 50 MB total</p>
           </div>
         </div>
-        <form className="grid gap-3 sm:grid-cols-2" onSubmit={(event) => { event.preventDefault(); if (!fileError && selectedFiles.length && !uploadMutation.isPending) uploadMutation.mutate(new FormData(event.currentTarget)); }}>
+        <form ref={formRef} className="grid gap-3 sm:grid-cols-2" onSubmit={(event) => { event.preventDefault(); if (!fileError && selectedFiles.length && !uploadMutation.isPending) uploadMutation.mutate(new FormData(event.currentTarget)); }}>
           <input name="projectTitle" required placeholder="Draft project title" className="rounded border border-slate-600 bg-slate-900 px-3 py-2 text-slate-100" />
           <input name="location" required placeholder="Site / location" className="rounded border border-slate-600 bg-slate-900 px-3 py-2 text-slate-100" />
           <input name="clientName" placeholder="Client name (optional)" className="rounded border border-slate-600 bg-slate-900 px-3 py-2 text-slate-100" />
@@ -139,6 +197,30 @@ export default function DrawingUploadReview() {
             <ul className="mt-1 list-inside list-disc">{selectedFiles.slice(0, MAX_DRAWING_PDFS).map((file, index) =>
               <li key={index} className="break-all">{file.name}</li>)}</ul>
           </div>}
+          {reading && <div className="flex flex-wrap items-center gap-3 text-sm text-slate-300 sm:col-span-2">
+            <span role="status">Reading the PDF title blocks…</span>
+            <button type="button" className="text-amber-300 underline" onClick={() => {
+              pendingRead.current?.abort(); setReading(false); setReadMessage("Reading skipped. Enter the details manually to continue.");
+            }}>Enter details manually</button>
+          </div>}
+          {suggestions && <section aria-label="Suggested drawing details" className="min-w-0 rounded border border-slate-700 p-3 text-sm text-slate-300 sm:col-span-2">
+            <p className="font-semibold text-amber-300">Suggested drawing details</p>
+            {found ? <dl className="mt-2 space-y-2">
+              {DETAIL_KEYS.map(field => <div key={field}>
+                <dt className="font-medium">{DETAIL_LABELS[field]}</dt>
+                {suggestions.fields[field].length === 0 && <dd className="text-slate-400">Not found</dd>}
+                {suggestions.fields[field].slice(0, 4).map(candidate => <dd key={candidate.value} className="break-words">
+                  {candidate.value} <span className="text-slate-400">({candidate.evidence.slice(0, 2).map(e => `${e.file}, page ${e.page}`).join("; ")})</span>
+                </dd>)}
+              </div>)}
+            </dl> : <p className="mt-1">No clearly labelled details found. Enter them manually.</p>}
+            {conflicts && <p role="alert" className="mt-2 text-amber-200">The sheets disagree. Nothing was filled in. Check the sources and enter the correct details.</p>}
+            {(suggestions.unreadable.length > 0 || suggestions.partial.length > 0) && <p className="mt-2 text-amber-200">
+              Some PDF pages couldn't be read fully. Check scans or omitted pages before trusting the suggestions.
+            </p>}
+            {found && !conflicts && <button type="button" onClick={useSuggestedDetails} className="mt-2 rounded border border-amber-500 px-3 py-1 text-amber-200">Use suggested details</button>}
+          </section>}
+          {readMessage && <p role="status" className="text-sm text-slate-300 sm:col-span-2">{readMessage}</p>}
           {fileError && <p role="alert" className="text-sm text-red-300 sm:col-span-2">{fileError}</p>}
           <Button disabled={uploadMutation.isPending || !!fileError || selectedFiles.length === 0} className="sm:col-span-2 bg-amber-500 text-slate-950 hover:bg-amber-400">
             <Upload className="mr-2 h-4 w-4" />{uploadMutation.isPending ? "Saving drawing pack..." : "Create Draft Drawing Job"}
