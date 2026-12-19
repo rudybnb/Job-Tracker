@@ -33,6 +33,7 @@ import AdminInspection from "@/pages/admin-inspection";
 import AdminBudgetTracking from "@/pages/admin-budget-tracking";
 import TelegramMessages from "@/pages/telegram-messages";
 import VoiceControl from "@/pages/voice-control";
+import AdminAiOffice from "@/pages/admin-ai-office";
 import AdminJarvisReviews from "@/pages/admin-jarvis-reviews";
 import AdminLabourVerification from "@/pages/admin-labour-verification";
 import AdminLabourReview from "@/pages/admin-labour-review";
@@ -250,6 +251,12 @@ function Router() {
           </ProtectedRoute>
         )} />
         
+        <Route path="/admin-ai-office" component={() => (
+          <ProtectedRoute requiredRole="admin">
+            {localStorage.getItem("isLoggedIn") && localStorage.getItem("userRole") === "admin" ? <AdminAiOffice /> : null}
+          </ProtectedRoute>
+        )} />
+
         <Route path="/admin-jarvis-reviews" component={() => (
           <ProtectedRoute requiredRole="admin">
             <AdminJarvisReviews />

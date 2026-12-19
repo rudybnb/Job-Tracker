@@ -1,0 +1,162 @@
+import { useEffect, useRef, useState, type FormEvent } from "react";
+import "./admin-ai-office.css";
+
+const desks = [
+  {id:"est", name:"Estimating", short:"EST", position:"est", cadence:"When drawings arrive", source:"Drawing pack"},
+  {id:"mat", name:"Materials", short:"MAT", position:"mat", cadence:"Daily", source:"Merchant prices"},
+  {id:"fin", name:"Accounts", short:"ACC", position:"fin", cadence:"When bank data arrives", source:"Bank reconciliation"},
+  {id:"site", name:"Site & Hours", short:"SITE", position:"site", cadence:"During shifts", source:"Live Monitor"},
+  {id:"hr", name:"HR", short:"HR", position:"hr", cadence:"Weekly", source:"Applications"},
+  {id:"jobs", name:"New Jobs", short:"JOB", position:"jobs", cadence:"When an enquiry arrives", source:"Job Assignments"},
+] as const;
+type Desk = typeof desks[number]["id"];
+type Recipient = Desk | "manager";
+type Stage = "Triage" | "Queued" | "Working" | "Needs review" | "Done";
+type Work = {id:number; to:Recipient; instruction:string; stage:Stage};
+type Chat = {id:number; speaker:"You"|"Office"; text:string};
+type View = "office"|"tracker"|"review"|"checks";
+const initial: Work[] = [{id:1,to:"est",instruction:"Sample: confirm the proposed wall height before pricing.",stage:"Needs review"},{id:2,to:"site",instruction:"Sample: check a missing end-of-shift clock-out.",stage:"Queued"}];
+const deskName = (id: Recipient) => desks.find(d=>d.id===id)?.name ?? "Office Manager";
+const labels: Record<View,string> = {office:"Office floor",tracker:"Work tracker",review:"Decisions & reports",checks:"Scheduled checks"};
+
+function suggest(text:string): Recipient {
+  const rules: [Desk,RegExp][] = [
+    ["est",/\b(drawings?|roof plan|dimensions?|quantit(?:y|ies)|estimate|take.off|wall height)\b/i],
+    ["mat",/\b(materials?|supplier|merchant|batten|battens|products?|price changes?)\b/i],
+    ["fin",/\b(invoices?|payments?|bank|receipts?|overdue|accounts?)\b/i],
+    ["site",/\b(clock[ -]?(?:in|out)|shift|timesheets?|attendance|site hours)\b/i],
+    ["hr",/\b(recruitment|onboarding|applicants?|training|hr)\b/i],
+    ["jobs",/\b(enquir(?:y|ies)|lead|new jobs?)\b/i],
+  ];
+  const hits=rules.filter(([,pattern])=>pattern.test(text));
+  return hits.length===1?hits[0][0]:"manager";
+}
+
+export default function AdminAiOffice({standalone=false}:{standalone?:boolean}={}) {
+  const [view,setView]=useState<View>("office");
+  const [to,setTo]=useState<Recipient>("manager");
+  const [filter,setFilter]=useState<Recipient|"all">("all");
+  const [instruction,setInstruction]=useState("");
+  const [work,setWork]=useState<Work[]>(initial);
+  const [paused,setPaused]=useState<Partial<Record<Desk,boolean>>>({});
+  const [focusWork,setFocusWork]=useState<number|null>(null);
+  const [chat,setChat]=useState<Chat[]>([{id:0,speaker:"Office",text:"Tell me what needs doing or choose a department. This is an offline demo: you can follow a task from instruction to review without changing any job records."}]);
+  const seq=useRef(2);
+  const messageId=useRef(0);
+  const history=useRef<HTMLDivElement>(null);
+  const input=useRef<HTMLTextAreaElement>(null);
+  useEffect(()=>{if(history.current) history.current.scrollTop=history.current.scrollHeight;},[chat]);
+  const count=(stage:Stage)=>work.filter(item=>item.stage===stage).length;
+  const active=work.filter(item=>item.stage!=="Done").length;
+  const shown=work.filter(item=>(view!=="review"||item.stage==="Needs review")&&(filter==="all"||item.to===filter));
+  const post=(speaker:Chat["speaker"],text:string)=>{
+    const id=++messageId.current;
+    setChat(old=>[...old,{id,speaker,text}]);
+  };
+  const nav=(next:View)=>{setView(next);setFilter("all");setFocusWork(null);};
+  const openDesk=(desk:Recipient)=>{
+    setTo(desk);setFilter(desk);setFocusWork(null);setView("tracker");
+  };
+  function submit(event:FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const value=instruction.trim();
+    if(!value||value.length>1000)return;
+    setInstruction("");
+    post("You",value);
+    if(/^(?:show (?:me )?)?(?:today['’]s (?:report|briefing)|what needs my attention|what(?: is|'s) being worked on)\??[.!]?$/i.test(value)){
+      post("Office","Demo briefing: "+count("Needs review")+" need review, "+count("Working")+" working, "+count("Queued")+" queued and "+count("Triage")+" to assign. Open the Work tracker for details. No live data was queried.");
+      return;
+    }
+    const selected=to==="manager"?suggest(value):to;
+    const duplicate=work.find(item=>item.to===selected&&item.instruction.toLowerCase()===value.toLowerCase()&&item.stage!=="Done");
+    if(duplicate){post("Office","That instruction is already open as demo task #"+duplicate.id+". No duplicate created.");return;}
+    const id=++seq.current;
+    setWork(old=>[...old,{id,to:selected,instruction:value,stage:selected==="manager"?"Triage":"Queued"}]);
+    setFocusWork(id);setFilter("all");setView("tracker");
+    post("Office",selected==="manager"?"Demo task #"+id+" is in manager triage. Pick a department in the tracker before starting it.":"Demo task #"+id+" queued for "+deskName(selected)+". Track it in the middle panel. Nothing is running outside this preview.");
+  }
+  function advance(item:Work, stage:Stage) {
+    setWork(old=>old.map(row=>row.id===item.id?{...row,stage}:row));
+    post("Office","Demo task #"+item.id+" · "+deskName(item.to)+" → "+stage+". "+(stage==="Needs review"?"The item is now in Decisions & reports. No work was actually performed.":stage==="Done"?"Review recorded in this preview only.":""));
+  }
+
+  return <main className="jt-office" aria-label="JobTracker AI Office">
+    <aside className="jt-side" aria-label="Office navigation">
+      <div className="jt-brand"><b>SP</b><div><strong>AI Office</strong><small>Sculpt Projects</small></div></div>
+      <div className="jt-nav">
+        <p>WORKSPACE</p>
+        {(["office","tracker","review","checks"] as View[]).map(key=><button key={key} aria-current={view===key?"page":undefined} onClick={()=>nav(key)}>
+          <span className="jt-navdot" aria-hidden="true">{key==="office"?"◈":key==="tracker"?"▤":key==="review"?"✓":"◷"}</span><span>{labels[key]}</span>{key==="tracker"||key==="review"?<b>{key==="tracker"?active:count("Needs review")}</b>:null}
+        </button>)}
+        <p>DEPARTMENTS</p>
+        {desks.map(d=><button key={d.id} aria-pressed={view==="tracker"&&filter===d.id} onClick={()=>openDesk(d.id)}><span className="jt-navdot">{d.short.slice(0,1)}</span><span>{d.name}</span></button>)}
+      </div>
+      <div className="jt-side-bottom"><span className="jt-demo">● OFFLINE DEMO</span>{!standalone&&<a href="/admin">Back to JobTracker</a>}</div>
+    </aside>
+
+    <section className="jt-centre" aria-labelledby="jt-center-title">
+      <header className="jt-center-head"><div><p>SCULPT PROJECTS / JOBTRACKER</p><h1 id="jt-center-title">{labels[view]}</h1></div><button className="jt-review-shortcut" onClick={()=>nav("review")}>{count("Needs review")} need review</button></header>
+      {view==="office"&&<>
+        <div className="jt-map-panel">
+          <header><div><h2>Construction AI Office</h2><p>Choose a desk to see its work and give it instructions.</p></div><span className="jt-pill">Interactive map</span></header>
+          <div className="jt-map">
+            <svg viewBox="0 0 800 450" preserveAspectRatio="none" aria-hidden="true">
+              <defs><linearGradient id="floorFill" x2="0" y2="1"><stop stopColor="#24364a"/><stop offset="100%" stopColor="#152436"/></linearGradient><pattern id="floorGrid" width="30" height="27" patternUnits="userSpaceOnUse" patternTransform="skewX(-18)"><path d="M0 27V0H30" fill="none" stroke="#6583a3" strokeOpacity=".20"/></pattern></defs>
+              <path d="M129 96 398 24 677 99 670 147 399 80 134 143Z" fill="#202f44" stroke="#44617e"/>
+              <path d="M60 360 130 140 400 76 674 140 744 360 400 434Z" fill="url(#floorFill)" stroke="#536b87"/>
+              <path d="M60 360 130 140 400 76 674 140 744 360 400 434Z" fill="url(#floorGrid)"/>
+              <path d="M60 360 400 434 744 360V376L400 448 60 377Z" fill="#0b1321" stroke="#435971"/>
+              <path d="M307 54 398 29 491 54 491 85 398 61 307 85Z" fill="#1a4561" stroke="#5f91ae"/>
+              <path d="M327 67 398 48 471 67" fill="none" stroke="#9ac7d9" strokeWidth="2"/>
+            </svg>
+            <button className="jt-desk jt-manager" onClick={()=>{setTo("manager");input.current?.focus();}}><span className="jt-workstation" aria-hidden="true"><i></i><b>GM</b></span><strong>Office Manager</strong><small>Gives work to desks</small></button>
+            {desks.map(d=>{
+              const tasks=work.filter(item=>item.to===d.id&&item.stage!=="Done");
+              const state=tasks.some(item=>item.stage==="Needs review")?"Review":tasks.some(item=>item.stage==="Working")?"Working":tasks.length?"Queued":"Idle";
+              return <button key={d.id} className={"jt-desk jt-desk-"+d.position} onClick={()=>openDesk(d.id)}><span className="jt-workstation" aria-hidden="true"><i></i><b>{d.short}</b></span><strong>{d.name}</strong><small data-state={state}>{state}</small></button>;
+            })}
+          </div>
+        </div>
+        <div className="jt-summary" aria-label="Sample office activity">
+          {(["Queued","Working","Needs review","Done"] as Stage[]).map(stage=><button key={stage} onClick={()=>nav(stage==="Needs review"?"review":"tracker")}><small>{stage}</small><strong>{count(stage)}</strong></button>)}
+        </div>
+      </>}
+      {(view==="tracker"||view==="review")&&<section className="jt-list-panel" aria-label={labels[view]}>
+        <div className="jt-list-heading"><div><h2>{view==="review"?"Decisions waiting for you":"Track instructions"}</h2><p>{view==="review"?"Review a sample result here. No approval updates an operational record.":"Follow the owner and status of each sample task."}</p></div>
+          <label>Department<select value={filter} onChange={e=>setFilter(e.target.value as Recipient|"all")}><option value="all">All departments</option><option value="manager">Office Manager</option>{desks.map(d=><option key={d.id} value={d.id}>{d.name}</option>)}</select></label>
+        </div>
+        {shown.length===0&&<p className="jt-empty">No demo tasks in this view.</p>}
+        {shown.map(item=><article className={"jt-task "+(focusWork===item.id?"jt-task-focus":"")} key={item.id} data-task={item.id}>
+          <div className="jt-task-meta"><small>#{item.id} · {deskName(item.to)}</small><b data-state={item.stage}>{item.stage}</b></div>
+          <h3>{item.instruction}</h3>
+          {item.stage==="Triage"&&<label>Assign department<select aria-label={"Assign department for task "+item.id} value="" onChange={event=>{
+            const value=event.target.value as Desk;
+            if(!value)return;
+            setWork(old=>old.map(row=>row.id===item.id?{...row,to:value,stage:"Queued"}:row));
+            post("Office","Demo task #"+item.id+" assigned to "+deskName(value)+".");
+          }}><option value="">Choose a department</option>{desks.map(d=><option key={d.id} value={d.id}>{d.name}</option>)}</select></label>}
+          {item.stage==="Needs review"&&<p>Demo result only. Confirm against the original evidence before using it.</p>}
+          {item.stage==="Queued"&&<button className="jt-quiet" onClick={()=>advance(item,"Working")}>Simulate start</button>}
+          {item.stage==="Working"&&<button className="jt-quiet" onClick={()=>advance(item,"Needs review")}>Simulate result for review</button>}
+          {item.stage==="Needs review"&&<div className="jt-task-actions"><button className="jt-quiet" onClick={()=>advance(item,"Done")}>Mark sample reviewed</button><button className="jt-quiet" onClick={()=>advance(item,"Queued")}>Return to desk</button></div>}
+        </article>)}
+      </section>}
+      {view==="checks"&&<section className="jt-list-panel" aria-label="Proposed schedules"><div className="jt-list-heading"><div><h2>Planned checks</h2><p>No live scheduler is connected. Last run and next run will appear once checks are connected.</p></div></div>
+        {desks.map(d=><article key={d.id} className="jt-task"><div className="jt-task-meta"><small>{d.source}</small><b>{paused[d.id]?"Paused (demo)":"Proposed"}</b></div><h3>{d.name}</h3><p>{d.cadence} · No runs yet</p><button className="jt-quiet" aria-label={(paused[d.id]?"Resume ":"Pause ")+d.name+" sample check"} onClick={()=>setPaused(old=>({...old,[d.id]:!old[d.id]}))}>{paused[d.id]?"Resume demo":"Pause demo"}</button></article>)}
+      </section>}
+    </section>
+
+    <section className="jt-chat" aria-labelledby="jt-chat-title">
+      <header className="jt-chat-head"><div className="jt-chat-icon" aria-hidden="true">GM</div><div><p>INSTRUCTIONS & UPDATES</p><h2 id="jt-chat-title">Talk to the Office</h2></div></header>
+      <div className="jt-chat-history" ref={history} role="log" aria-label="Office conversation">
+        {chat.map(m=><article className={"jt-bubble "+(m.speaker==="You"?"jt-owner":"")} key={m.id}><small>{m.speaker==="Office"?"Office Manager":m.speaker}</small><p>{m.text}</p></article>)}
+      </div>
+      <form className="jt-composer" onSubmit={submit}>
+        <label>Send to<select value={to} onChange={e=>setTo(e.target.value as Recipient)}><option value="manager">Office Manager</option>{desks.map(d=><option key={d.id} value={d.id}>{d.name}</option>)}</select></label>
+        <label className="jt-composer-input">Instruction<textarea ref={input} rows={3} value={instruction} maxLength={1000} onChange={e=>setInstruction(e.target.value)} placeholder="Ask for an update or give the office a task…" /></label>
+        <div className="jt-quick">{["What needs my attention?","Check the drawing dimensions","Who missed a clock-out?"].map(prompt=><button type="button" key={prompt} onClick={()=>{setTo("manager");setInstruction(prompt);input.current?.focus();}}>{prompt}</button>)}</div>
+        <div className="jt-send"><small>Demo only · nothing leaves this tab</small><button type="submit" disabled={!instruction.trim()}>Send</button></div>
+      </form>
+    </section>
+  </main>;
+}

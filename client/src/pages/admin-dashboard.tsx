@@ -245,6 +245,7 @@ export default function AdminDashboard() {
     { label: "Jobs", route: "/job-assignments" },
     { label: "Live Monitor", route: "/live-clock-monitor" },
     { label: "Inspections", route: "/admin-inspections" },
+    { label: "AI Office", route: "/admin-ai-office" },
     { label: "Jarvis Reviews", route: "/admin-jarvis-reviews" },
     { label: "Finance", route: "/contract-cashflow" },
   ];
@@ -278,6 +279,7 @@ export default function AdminDashboard() {
         { label: "Inspections", description: "Pending site milestones", route: "/admin-inspections", tone: "red" },
         { label: "Site Inspections", description: "Admin site inspection board", route: "/admin-site-inspections", tone: "red" },
         { label: "Applications", description: "Review contractor applications", route: "/admin-applications", tone: "green" },
+        { label: "AI Office", description: "Instructions, checks and work tracker", route: "/admin-ai-office", tone: "gold" },
         { label: "Jarvis Reviews", description: "Shadow review inbox", route: "/admin-jarvis-reviews", tone: "purple" },
       ],
     },
