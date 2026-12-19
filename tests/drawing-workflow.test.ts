@@ -6,7 +6,7 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { calculateBudgetQuoteTotals, createUnresolvedDrawingAnalysis, drawingAnalysisSchema, getDrawingApprovalIssues } from "../shared/drawing-workflow.ts";
 import { createDrawingWorkflowRouter } from "../server/drawing-workflow-routes.ts";
-import type { CreateDrawingDraftInput, DrawingWorkflowRepository } from "../server/drawing-workflow-repository.ts";
+import { PostgresDrawingWorkflowRepository, type CreateDrawingDraftInput, type DrawingWorkflowRepository } from "../server/drawing-workflow-repository.ts";
 
 function approvedAnalysis() {
   return drawingAnalysisSchema.parse({
@@ -243,4 +243,35 @@ test("pack count, per-file size, and combined size reject the entire upload", as
     }
     assert.equal(repository.created.length, 0);
   });
+});
+
+test("draft pack binds JSON as text for the Drizzle-shared PostgreSQL client", async () => {
+  const parsed: unknown[] = [];
+  const tx = async (query: TemplateStringsArray, ...values: unknown[]) => {
+    const sql = query.join("$param");
+    if (sql.includes("INSERT INTO project_source_import") || sql.includes("INSERT INTO drawing_intake (")) {
+      const index = query.findIndex(part => part.startsWith("::text)::jsonb"));
+      assert.ok(index > 0, sql);
+      assert.equal(typeof values[index - 1], "string");
+      parsed.push(JSON.parse(values[index - 1] as string));
+    }
+    assert.ok(values.every(v => v === null || ["string", "number", "boolean"].includes(typeof v)));
+    if (sql.includes("SELECT id, job_id, status")) return [];
+    return [{ id: "synthetic-id" }];
+  };
+  const sql = {
+    json() { throw new Error("JSON object wrappers are incompatible with the shared client"); },
+    async begin<T>(fn: (call: typeof tx) => Promise<T>) { return fn(tx); },
+  };
+  const repo = new PostgresDrawingWorkflowRepository(sql as unknown as ConstructorParameters<typeof PostgresDrawingWorkflowRepository>[0]);
+  const analysis = createUnresolvedDrawingAnalysis();
+  const result = await repo.createDraft({
+    projectTitle: "Upload fixture", location: "Not a client site", clientName: null,
+    filename: "Existing.pdf", mimeType: "application/pdf", buffer: fixturePdf("Existing").bytes,
+    additionalFiles: [{ filename: "Roof.pdf", mimeType: "application/pdf", buffer: fixturePdf("Roof").bytes }],
+    analysis,
+  });
+  assert.equal((result as { file_count: number }).file_count, 2);
+  assert.deepEqual(parsed[1], analysis);
+  assert.equal((parsed[0] as { fileCount: number }).fileCount, 2);
 });

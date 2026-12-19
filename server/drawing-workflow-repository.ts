@@ -63,6 +63,8 @@ export class PostgresDrawingWorkflowRepository implements DrawingWorkflowReposit
         VALUES (${input.projectTitle}, ${input.clientName || null}, 'Drawing-led draft pending administrator review', ${input.location}, 'pending', ${dueDate}, ${`Draft created from ${files.length} retained drawing PDF(s). No measurements or quote have been auto-approved.`}, 'PDF_DRAWING')
         RETURNING id, title, client_name, location, status, due_date
       `;
+      // Drizzle changes JSON serialization on the shared postgres-js client.
+      // Bind serialized text explicitly, then cast to JSONB in PostgreSQL.
       const [sourceImport] = await tx`
         INSERT INTO project_source_import (
           job_id, source_type, source_stream_key, original_filename, source_hash,
@@ -73,7 +75,7 @@ export class PostgresDrawingWorkflowRepository implements DrawingWorkflowReposit
           1, false, 'manual-review-v1', 'RECEIVED', 'UNRESOLVED',
           'NO_EXTRACTION_ENGINE',
           'No PDF drawing extraction engine is connected; administrator review is required.',
-          ${this.sql.json({ retainedIn: "drawing_intake", mimeType: input.mimeType, fileSize: input.buffer.length, fileCount: files.length })}
+          (${JSON.stringify({ retainedIn: "drawing_intake", mimeType: input.mimeType, fileSize: input.buffer.length, fileCount: files.length })}::text)::jsonb
         ) RETURNING id
       `;
       const [intake] = await tx`
@@ -82,7 +84,7 @@ export class PostgresDrawingWorkflowRepository implements DrawingWorkflowReposit
           source_hash, original_file_base64, analysis, pack_key
         ) VALUES (
           ${job.id}, ${sourceImport.id}, ${input.filename}, ${input.mimeType}, ${input.buffer.length},
-          ${hash}, ${input.buffer.toString("base64")}, ${this.sql.json(input.analysis)}, ${packKey}
+          ${hash}, ${input.buffer.toString("base64")}, (${JSON.stringify(input.analysis)}::text)::jsonb, ${packKey}
         ) RETURNING id, job_id, source_import_id, original_filename, mime_type, file_size, source_hash, status, analysis, created_at, updated_at
       `;
       for (let index = 1; index < files.length; index++) {
