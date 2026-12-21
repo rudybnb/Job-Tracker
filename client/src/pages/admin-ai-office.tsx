@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import "./admin-ai-office.css";
+import AiOfficeJobs from "./ai-office-jobs";
 
 const desks = [
   {id:"est", name:"Estimating", short:"EST", position:"est", cadence:"When drawings arrive", source:"Drawing pack"},
@@ -17,7 +18,7 @@ type Chat = {id:number; speaker:"You"|"Office"; text:string};
 type View = "office"|"tracker"|"review"|"checks";
 const initial: Work[] = [{id:1,to:"est",instruction:"Sample: confirm the proposed wall height before pricing.",stage:"Needs review"},{id:2,to:"site",instruction:"Sample: check a missing end-of-shift clock-out.",stage:"Queued"}];
 const deskName = (id: Recipient) => desks.find(d=>d.id===id)?.name ?? "Office Manager";
-const labels: Record<View,string> = {office:"Office floor",tracker:"Work tracker",review:"Decisions & reports",checks:"Scheduled checks"};
+const labels: Record<View,string> = {office:"Overview",tracker:"Work tracker (demo)",review:"Task reviews (demo)",checks:"Scheduled checks"};
 
 function suggest(text:string): Recipient {
   const rules: [Desk,RegExp][] = [
@@ -91,13 +92,16 @@ export default function AdminAiOffice({standalone=false}:{standalone?:boolean}={
         <p>DEPARTMENTS</p>
         {desks.map(d=><button key={d.id} aria-pressed={view==="tracker"&&filter===d.id} onClick={()=>openDesk(d.id)}><span className="jt-navdot">{d.short.slice(0,1)}</span><span>{d.name}</span></button>)}
       </div>
-      <div className="jt-side-bottom"><span className="jt-demo">● OFFLINE DEMO</span>{!standalone&&<a href="/admin">Back to JobTracker</a>}</div>
+      <div className="jt-side-bottom"><span className="jt-demo">● INSTRUCTIONS: DEMO</span>{!standalone&&<a href="/admin">Back to JobTracker</a>}</div>
     </aside>
 
     <section className="jt-centre" aria-labelledby="jt-center-title">
-      <header className="jt-center-head"><div><p>SCULPT PROJECTS / JOBTRACKER</p><h1 id="jt-center-title">{labels[view]}</h1></div><button className="jt-review-shortcut" onClick={()=>nav("review")}>{count("Needs review")} need review</button></header>
+      <header className="jt-center-head"><div><p>SCULPT PROJECTS / JOBTRACKER</p><h1 id="jt-center-title">{labels[view]}</h1></div></header>
       {view==="office"&&<>
-        <div className="jt-map-panel">
+        {standalone ? null : <AiOfficeJobs />}
+        <details className="jt-office-map">
+          <summary>Office floor (demo)</summary>
+          <div className="jt-map-panel">
           <header><div><h2>Construction AI Office</h2><p>Choose a desk to see its work and give it instructions.</p></div><span className="jt-pill">Interactive map</span></header>
           <div className="jt-map">
             <svg viewBox="0 0 800 450" preserveAspectRatio="none" aria-hidden="true">
@@ -117,9 +121,7 @@ export default function AdminAiOffice({standalone=false}:{standalone?:boolean}={
             })}
           </div>
         </div>
-        <div className="jt-summary" aria-label="Sample office activity">
-          {(["Queued","Working","Needs review","Done"] as Stage[]).map(stage=><button key={stage} onClick={()=>nav(stage==="Needs review"?"review":"tracker")}><small>{stage}</small><strong>{count(stage)}</strong></button>)}
-        </div>
+        </details>
       </>}
       {(view==="tracker"||view==="review")&&<section className="jt-list-panel" aria-label={labels[view]}>
         <div className="jt-list-heading"><div><h2>{view==="review"?"Decisions waiting for you":"Track instructions"}</h2><p>{view==="review"?"Review a sample result here. No approval updates an operational record.":"Follow the owner and status of each sample task."}</p></div>

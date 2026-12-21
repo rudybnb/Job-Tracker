@@ -107,9 +107,18 @@ export class PostgresDrawingWorkflowRepository implements DrawingWorkflowReposit
       SELECT d.id, d.job_id, d.original_filename, d.file_size, d.status, d.created_at, d.updated_at,
              j.title AS job_title, j.client_name, j.location,
              (1 + (SELECT count(*) FROM drawing_intake_file f WHERE f.drawing_intake_id = d.id))::int AS file_count,
-             COALESCE((SELECT max(q.version_number) FROM budget_quote_version q WHERE q.drawing_intake_id = d.id), 0)::int AS latest_quote_version
+             COALESCE((SELECT max(q.version_number) FROM budget_quote_version q WHERE q.drawing_intake_id = d.id), 0)::int AS latest_quote_version,
+             CASE WHEN jsonb_typeof(current_quote.totals->'grandTotal') = 'number'
+                  THEN (current_quote.totals->>'grandTotal')::double precision END AS current_build_cost
       FROM drawing_intake d
       JOIN jobs j ON j.id = d.job_id
+      LEFT JOIN LATERAL (
+        SELECT q.totals FROM budget_quote_version q
+        WHERE q.drawing_intake_id = d.id
+          AND ((d.status = 'APPROVED' AND q.status = 'APPROVED_FOR_CLIENT')
+            OR (d.status = 'CONVERTED' AND q.status = 'ACCEPTED'))
+        ORDER BY q.version_number DESC LIMIT 1
+      ) current_quote ON true
       ORDER BY d.created_at DESC
     `;
     return Array.from(rows);

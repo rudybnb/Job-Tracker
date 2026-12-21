@@ -51,6 +51,8 @@ export default function DrawingUploadReview() {
   const { toast } = useToast();
   const queryClient = useQueryClient();
   const formRef = useRef<HTMLFormElement | null>(null);
+  const reviewHeading = useRef<HTMLHeadingElement>(null);
+  const openedFromLink = useRef(false);
   const pendingRead = useRef<AbortController | null>(null);
   const applied = useRef<Partial<Record<DetailField, string>>>({});
   const [reading, setReading] = useState(false);
@@ -64,6 +66,13 @@ export default function DrawingUploadReview() {
   const [acceptedBy, setAcceptedBy] = useState("");
   const [acceptanceReference, setAcceptanceReference] = useState("");
   const { data: intakes = [] } = useQuery<IntakeSummary[]>({ queryKey: ["/api/drawing-intakes"] });
+  useEffect(() => {
+    const requested = new URLSearchParams(window.location.search).get("drawing");
+    if (requested && intakes.some((intake) => intake.id === requested)) {
+      setSelectedId((selected) => selected ?? requested);
+    }
+  }, [intakes]);
+
   const { data: review } = useQuery<DrawingReview>({
     queryKey: ["/api/drawing-intakes", selectedId],
     enabled: !!selectedId,
@@ -71,7 +80,12 @@ export default function DrawingUploadReview() {
   });
 
   useEffect(() => {
-    if (review) setReviewJson(JSON.stringify(review.analysis, null, 2));
+    if (!review) return;
+    setReviewJson(JSON.stringify(review.analysis, null, 2));
+    if (!openedFromLink.current && new URLSearchParams(window.location.search).get("drawing") === review.id) {
+      openedFromLink.current = true;
+      reviewHeading.current?.focus();
+    }
   }, [review]);
 
   const refresh = async () => {
@@ -247,7 +261,7 @@ export default function DrawingUploadReview() {
         <div className="space-y-4 rounded-lg border border-slate-700 bg-slate-800 p-6">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
-              <h3 className="text-xl font-bold text-slate-100">Administrator Drawing Review</h3>
+              <h3 ref={reviewHeading} tabIndex={-1} className="text-xl font-bold text-slate-100">Administrator Drawing Review</h3>
               <p className="text-sm text-slate-400">{review.job_title} · {review.status.replaceAll("_", " ")}</p>
             </div>
           </div>
