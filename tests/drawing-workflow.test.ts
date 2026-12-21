@@ -127,7 +127,7 @@ test("drawing authentication preserves public sign-in routes and protects drawin
     const login = await fetch(base + "/api/simple-admin-login", { method: "POST" });
     assert.deepEqual(await login.json(), { reachedLoginHandler: true });
     assert.equal((await fetch(base + "/api/drawing-intakes/capabilities")).status, 200);
-    for (const path of ["/api/drawing-intakes", "/api/drawing-intakes/example/file"]) {
+    for (const path of ["/api/drawing-intakes", "/api/drawing-intakes/office", "/api/drawing-intakes/example/file"]) {
       assert.equal((await fetch(base + path)).status, 401, path);
     }
   });

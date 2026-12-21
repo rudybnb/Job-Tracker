@@ -74,6 +74,14 @@ export function createDrawingWorkflowRouter(repository: DrawingWorkflowRepositor
     try { response.json(await repository.list()); } catch (error) { sendError(response, error); }
   });
 
+  router.get("/api/drawing-intakes/office", async (_request, response) => {
+    response.set("Cache-Control", "no-store");
+    try {
+      if (!repository.listOffice) { response.sendStatus(503); return; }
+      response.json(await repository.listOffice());
+    } catch (error) { sendError(response, error); }
+  });
+
   router.post("/api/drawing-intakes", (request, response) => {
     pdfUpload(request, response, async (uploadError) => {
       try {

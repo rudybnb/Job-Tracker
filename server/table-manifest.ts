@@ -38,6 +38,7 @@ export const TABLE_OWNERSHIP_MANIFEST: TableOwnershipManifest = {
     "drawing_object",
     "drawing_intake",
     "drawing_intake_file",
+    "drawing_working_estimate",
     "email_records",
     "goods_receipt",
     "goods_receipt_line",

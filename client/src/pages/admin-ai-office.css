@@ -26,3 +26,7 @@
 .jt-drawing-checks li{display:flex;justify-content:space-between;gap:7px;flex-wrap:wrap}.jt-drawing-checks span{color:var(--muted)}
 .jt-office details>summary{cursor:pointer;color:var(--gold);font-weight:600}.jt-office details>summary:focus-visible{outline:2px solid var(--gold);outline-offset:3px}
 .jt-office-map .jt-map-panel{margin-top:8px}
+
+.jt-job-money small{display:block;color:var(--muted)}.jt-drawing-checks li p{flex-basis:100%;margin-top:0!important}.jt-drawing-checks li+li{margin-top:7px}
+.jt-office-phases{margin:8px 0}.jt-office-phases div{display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap;padding:5px 0;border-bottom:1px solid var(--line)}
+.jt-office-phases dd{margin:0;font-variant-numeric:tabular-nums}.jt-job-card h4{margin:8px 0 0;font-size:.88rem}

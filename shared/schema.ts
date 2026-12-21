@@ -182,6 +182,19 @@ export const drawingIntakeFiles = pgTable("drawing_intake_file", {
   check("drawing_intake_file_source_hash_check", sql`${table.sourceHash} ~ '^[0-9a-f]{64}$'`),
 ]);
 
+export const drawingWorkingEstimates = pgTable("drawing_working_estimate", {
+  id: integer("id").primaryKey().generatedAlwaysAsIdentity(),
+  drawingIntakeId: uuid("drawing_intake_id").notNull().references(() => drawingIntakes.id, { onDelete: "restrict" }),
+  revision: text("revision").notNull(),
+  fileHashes: text("file_hashes").array().notNull(),
+  estimate: jsonb("estimate").notNull(),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+}, (table) => [
+  uniqueIndex("drawing_working_estimate_revision_unique").on(table.drawingIntakeId, table.revision),
+  check("drawing_working_estimate_hash_count", sql`cardinality(${table.fileHashes}) BETWEEN 1 AND 10`),
+  check("drawing_working_estimate_is_object", sql`jsonb_typeof(${table.estimate}) = 'object'`),
+]);
+
 export const budgetQuoteVersions = pgTable("budget_quote_version", {
   id: uuid("id").primaryKey().defaultRandom(),
   drawingIntakeId: uuid("drawing_intake_id").notNull().references(() => drawingIntakes.id, { onDelete: "restrict" }),

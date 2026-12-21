@@ -1,3 +1,4 @@
+import { workingEstimateLinkSchema, type WorkingEstimateLink } from "@shared/working-estimate";
 import { createHash } from "node:crypto";
 import type { Sql } from "postgres";
 import type { DrawingAnalysis } from "@shared/drawing-workflow";
@@ -26,6 +27,7 @@ export interface CreateDrawingDraftInput extends DrawingPdf {
 export interface DrawingWorkflowRepository {
   createDraft(input: CreateDrawingDraftInput): Promise<unknown>;
   list(): Promise<unknown[]>;
+  listOffice?(): Promise<unknown[]>;
   get(id: string): Promise<any | null>;
   getFile(id: string, position?: number): Promise<{ filename: string; mimeType: string; buffer: Buffer } | null>;
   updateAnalysis(id: string, analysis: DrawingAnalysis): Promise<unknown>;
@@ -122,6 +124,57 @@ export class PostgresDrawingWorkflowRepository implements DrawingWorkflowReposit
       ORDER BY d.created_at DESC
     `;
     return Array.from(rows);
+  }
+
+  async listOffice(): Promise<unknown[]> {
+    const jobs = await this.list() as Array<{ id: string }>;
+    const snapshots = await this.sql`
+      SELECT DISTINCT ON (w.drawing_intake_id) w.drawing_intake_id,
+        CASE WHEN w.file_hashes = (
+          SELECT array_agg(h.hash ORDER BY h.hash) FROM (
+            SELECT d.source_hash::text AS hash
+            UNION ALL
+            SELECT f.source_hash::text FROM drawing_intake_file f WHERE f.drawing_intake_id = d.id
+          ) h
+        ) THEN w.estimate END AS working_estimate
+      FROM drawing_working_estimate w
+      JOIN drawing_intake d ON d.id = w.drawing_intake_id
+      ORDER BY w.drawing_intake_id, w.id DESC
+    `;
+    const byId = new Map(snapshots.map(row => [row.drawing_intake_id, row]));
+    return jobs.map(job => {
+      const snapshot = byId.get(job.id);
+      return { ...job, working_estimate: snapshot?.working_estimate ?? null,
+        estimate_needs_recheck: !!snapshot && snapshot.working_estimate === null };
+    });
+  }
+
+  async linkWorkingEstimate(input: WorkingEstimateLink, apply: boolean) {
+    const { intakeId, fileHashes, estimate } = workingEstimateLinkSchema.parse(input);
+    const expected = [...fileHashes].sort();
+    return this.sql.begin(async tx => {
+      if (!apply) await tx`SET TRANSACTION READ ONLY`;
+      const [record] = apply
+        ? await tx`SELECT source_hash FROM drawing_intake WHERE id = ${intakeId} FOR UPDATE`
+        : await tx`SELECT source_hash FROM drawing_intake WHERE id = ${intakeId}`;
+      if (!record) throw new DrawingWorkflowError("Drawing intake not found.", 404);
+      const other = await tx`SELECT source_hash FROM drawing_intake_file WHERE drawing_intake_id = ${intakeId}`;
+      const actual = [record.source_hash, ...other.map(file => file.source_hash)].sort();
+      if (actual.length !== expected.length || actual.some((hash, i) => hash !== expected[i])) {
+        throw new DrawingWorkflowError("The saved PDFs don’t match this estimate’s drawing pack.", 409);
+      }
+      const [prior] = await tx`
+        SELECT id, file_hashes = ${tx.array(expected)}::text[]
+          AND estimate = (${JSON.stringify(estimate)}::text)::jsonb AS matches
+        FROM drawing_working_estimate
+        WHERE drawing_intake_id = ${intakeId} AND revision = ${estimate.revision}
+      `;
+      if (prior && !prior.matches) throw new DrawingWorkflowError("That estimate revision already exists with different data.", 409);
+      if (!apply || prior) return { action: prior ? "already-linked" : "ready-to-link", revision: estimate.revision };
+      await tx`INSERT INTO drawing_working_estimate (drawing_intake_id, revision, file_hashes, estimate)
+        VALUES (${intakeId}, ${estimate.revision}, ${tx.array(expected)}::text[], (${JSON.stringify(estimate)}::text)::jsonb)`;
+      return { action: "linked", revision: estimate.revision };
+    });
   }
 
   async get(id: string): Promise<any | null> {
