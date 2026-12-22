@@ -184,6 +184,33 @@ export function createDrawingWorkflowRouter(repository: DrawingWorkflowRepositor
     } catch (error) { sendError(response, error); }
   });
 
+  // Accidental upload cleanup is admin-only and same-origin. Repository guards
+  // exact target, old file hash and all protected project history.
+  const allowRemoval: RequestHandler = (request, response, next) => {
+    response.setHeader("Cache-Control", "private, no-store");
+    if (request.get("Sec-Fetch-Site") !== "same-origin" || request.get("Origin") !== `${request.protocol}://${request.get("Host")}`) {
+      response.status(403).json({ error: "Remove files from your signed-in JobTracker office." }); return;
+    }
+    next();
+  };
+  router.delete("/api/drawing-intakes/:id/file/:position", allowRemoval, express.json({limit:"4kb"}), async (request,response) => {
+    try {
+      if(!repository.removeSheet || !z.string().uuid().safeParse(request.params.id).success || !/^(?:[1-9]|10)$/.test(request.params.position)) {
+        return response.status(404).json({error:"Drawing file not found."});
+      }
+      const body=z.object({jobId:z.string().min(1).max(128),sourceHash:z.string().regex(/^[a-f0-9]{64}$/)}).parse(request.body);
+      response.json(await repository.removeSheet(request.params.id,body.jobId,Number(request.params.position),body.sourceHash,actorName(request).slice(0,160)));
+    } catch(error){sendError(response,error);}
+  });
+  router.delete("/api/drawing-intakes/:id", allowRemoval, express.json({limit:"4kb"}), async (request,response) => {
+    try {
+      if(!repository.removeDraft || !z.string().uuid().safeParse(request.params.id).success)
+        return response.status(404).json({error:"Drawing draft not found."});
+      const body=z.object({jobId:z.string().min(1).max(128)}).parse(request.body);
+      response.json(await repository.removeDraft(request.params.id,body.jobId,actorName(request).slice(0,160)));
+    } catch(error){sendError(response,error);}
+  });
+
   router.put("/api/drawing-intakes/:id/review", express.json({ limit: "2mb" }), async (request, response) => {
     try {
       const analysis = drawingAnalysisSchema.parse(request.body);

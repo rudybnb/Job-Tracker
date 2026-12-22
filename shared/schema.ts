@@ -78,6 +78,16 @@ export const jobEvidence = pgTable("job_evidence", {
   check("job_evidence_created_by_check", sql`length(${table.createdBy}) BETWEEN 1 AND 160`),
 ]);
 
+export const jobIntakeRemovalArchive = pgTable("job_intake_removal_archive", {
+  id: uuid("id").primaryKey().defaultRandom(),
+  operationId: uuid("operation_id").notNull(),
+  jobId: varchar("job_id").notNull(),
+  actor: text("actor").notNull(),
+  entityKind: text("entity_kind").notNull(),
+  snapshot: jsonb("snapshot").notNull(),
+  removedAt: timestamp("removed_at", { withTimezone: true }).notNull().defaultNow(),
+}, (table) => [index("job_intake_removal_archive_operation_idx").on(table.operationId)]);
+
 export const clients = pgTable("clients", {
   id: uuid("id").primaryKey().defaultRandom(),
   name: text("name").notNull(),

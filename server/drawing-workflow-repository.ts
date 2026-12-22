@@ -2,7 +2,8 @@ import { workingEstimateLinkSchema, type WorkingEstimateLink } from "@shared/wor
 import { createHash } from "node:crypto";
 import type { Sql } from "postgres";
 import type { DrawingAnalysis } from "@shared/drawing-workflow";
-import { calculateBudgetQuoteTotals, drawingAnalysisSchema, getDrawingApprovalIssues } from "@shared/drawing-workflow";
+import { removeDrawingSheet, removeUnusedDrawingDraft } from "./drawing-intake-removal";
+import { calculateBudgetQuoteTotals, createUnresolvedDrawingAnalysis, drawingAnalysisSchema, getDrawingApprovalIssues } from "@shared/drawing-workflow";
 
 export class DrawingWorkflowError extends Error {
   constructor(message: string, readonly statusCode = 400, readonly details?: unknown) {
@@ -31,6 +32,8 @@ export interface DrawingWorkflowRepository {
   get(id: string): Promise<any | null>;
   attachReportForCurrentRevision?(id: string, revision: string, filename: string, pdf: Buffer): Promise<{ action: string; sha256: string }>;
   getWorkingEstimateReport?(id: string, revision: string): Promise<{ filename: string; buffer: Buffer } | null>;
+  removeSheet?(id: string, jobId: string, position: number, hash: string, actor: string): Promise<unknown>;
+  removeDraft?(id: string, jobId: string, actor: string): Promise<unknown>;
   getFile(id: string, position?: number): Promise<{ filename: string; mimeType: string; buffer: Buffer } | null>;
   updateAnalysis(id: string, analysis: DrawingAnalysis): Promise<unknown>;
   approve(id: string, approvedBy: string): Promise<unknown>;
@@ -268,7 +271,12 @@ export class PostgresDrawingWorkflowRepository implements DrawingWorkflowReposit
       SELECT d.id, d.job_id, d.source_import_id, d.original_filename, d.mime_type, d.file_size,
              d.source_hash, d.status, d.analysis, d.approved_by, d.approved_at,
              d.accepted_by, d.accepted_at, d.acceptance_reference, d.converted_at,
-             d.created_at, d.updated_at, j.title AS job_title, j.client_name, j.location
+             d.created_at, d.updated_at, j.title AS job_title, j.client_name, j.location,
+             (d.status='REVIEW_REQUIRED' AND j.status='pending' AND j.external_source='PDF_DRAWING'
+              AND NOT EXISTS (SELECT 1 FROM drawing_working_estimate w WHERE w.drawing_intake_id=d.id)
+              AND NOT EXISTS (SELECT 1 FROM budget_quote_version q WHERE q.drawing_intake_id=d.id)
+              AND NOT EXISTS (SELECT 1 FROM ai_office_task a WHERE a.drawing_intake_id=d.id)) AS removal_available,
+             (d.analysis=(${JSON.stringify(createUnresolvedDrawingAnalysis())}::text)::jsonb) AS sheet_removal_available
       FROM drawing_intake d JOIN jobs j ON j.id = d.job_id WHERE d.id = ${id}
     `;
     if (!intake) return null;
@@ -285,6 +293,13 @@ export class PostgresDrawingWorkflowRepository implements DrawingWorkflowReposit
       { position: 1, original_filename: intake.original_filename, file_size: intake.file_size, source_hash: intake.source_hash },
       ...extras,
     ] };
+  }
+
+  async removeSheet(id: string, jobId: string, position: number, hash: string, actor: string) {
+    return removeDrawingSheet(this.sql,id,jobId,position,hash,actor);
+  }
+  async removeDraft(id: string, jobId: string, actor: string) {
+    return removeUnusedDrawingDraft(this.sql,id,jobId,actor);
   }
 
   async getFile(id: string, position = 1) {

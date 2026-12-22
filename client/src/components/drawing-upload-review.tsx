@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { FileSearch, Upload, ExternalLink } from "lucide-react";
+import { FileSearch, Upload, ExternalLink, Trash2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { useToast } from "@/hooks/use-toast";
 import { readDrawingDetails } from "@/lib/read-drawing-details";
@@ -24,7 +24,10 @@ type IntakeSummary = {
 
 type DrawingReview = IntakeSummary & {
   analysis: any;
-  files?: Array<{ position: number; original_filename: string; file_size: number }>;
+  source_hash: string;
+  removal_available?: boolean;
+  sheet_removal_available?: boolean;
+  files?: Array<{ position: number; original_filename: string; file_size: number; source_hash: string }>;
   quoteVersions: Array<{ id: string; version_number: number; status: string; totals: Record<string, number> }>;
 };
 
@@ -51,6 +54,7 @@ export default function DrawingUploadReview() {
   const { toast } = useToast();
   const queryClient = useQueryClient();
   const formRef = useRef<HTMLFormElement | null>(null);
+  const fileInput = useRef<HTMLInputElement>(null);
   const reviewHeading = useRef<HTMLHeadingElement>(null);
   const openedFromLink = useRef(false);
   const pendingRead = useRef<AbortController | null>(null);
@@ -97,7 +101,10 @@ export default function DrawingUploadReview() {
     mutationFn: async (form: FormData) => responseJson(await fetch("/api/drawing-intakes", { method: "POST", body: form })),
     onSuccess: async (body: any) => {
       setSelectedId(body.id);
+      setSelectedFiles([]); setSuggestions(null); setReadMessage(""); setFileError(""); setReading(false);
+      pendingRead.current?.abort(); applied.current={}; formRef.current?.reset();
       await refresh();
+      void queryClient.invalidateQueries({queryKey:["job-evidence-jobs"]});
       toast({ title: body.reused ? "Existing draft opened" : "Draft drawing job created",
         description: `${body.file_count ?? 1} PDF(s) saved together for manual review. No automatic pricing.` });
     },
@@ -116,6 +123,31 @@ export default function DrawingUploadReview() {
     },
     onError: (error: Error) => toast({ title: "Action blocked", description: error.message, variant: "destructive" }),
   });
+
+  const removeMutation=useMutation({
+    mutationFn:async({path,body}:{path:string;body:{jobId:string;sourceHash?:string}})=>responseJson(await fetch(path,{
+      method:"DELETE",headers:{"Content-Type":"application/json"},credentials:"same-origin",body:JSON.stringify(body),
+    })),
+    onSuccess:async(_result,variables)=>{
+      if(!variables.body.sourceHash){
+        setSelectedId(null); setReviewJson("");
+        const url=new URL(window.location.href);url.searchParams.delete("drawing");window.history.replaceState(null,"",url);
+      }
+      await queryClient.invalidateQueries({queryKey:["/api/drawing-intakes"]});
+      await queryClient.invalidateQueries({queryKey:["job-evidence-jobs"]});
+      await queryClient.invalidateQueries({queryKey:["/api/jobs"]});
+      toast({title:variables.body.sourceHash?"Drawing removed":"Unused draft removed",description:"Recovery copy retained privately. Other jobs were not changed."});
+    },
+    onError:(error:Error)=>toast({title:"Removal blocked",description:error.message,variant:"destructive"}),
+  });
+  const removeDraft=()=>{
+    if(!review||!window.confirm(`Remove the unused draft "${review.job_title}" and its uploaded drawing/voice/specification files? A private recovery copy will be retained. Other jobs stay unchanged.`))return;
+    removeMutation.mutate({path:`/api/drawing-intakes/${review.id}`,body:{jobId:review.job_id}});
+  };
+  const removeSavedSheet=(file:{position:number;original_filename:string;source_hash:string})=>{
+    if(!review||!window.confirm(`Remove "${file.original_filename}" from this draft drawing pack? Other files stay with the job.`))return;
+    removeMutation.mutate({path:`/api/drawing-intakes/${review.id}/file/${file.position}`,body:{jobId:review.job_id,sourceHash:file.source_hash}});
+  };
 
   const saveReview = () => {
     try {
@@ -196,20 +228,30 @@ export default function DrawingUploadReview() {
             <p className="mt-1 text-xs text-slate-500">PDF only · Up to {MAX_DRAWING_PDFS} files · 15 MB per file · 50 MB total</p>
           </div>
         </div>
-        <form ref={formRef} className="grid gap-3 sm:grid-cols-2" onSubmit={(event) => { event.preventDefault(); if (!fileError && selectedFiles.length && !uploadMutation.isPending) uploadMutation.mutate(new FormData(event.currentTarget)); }}>
+        <form ref={formRef} className="grid gap-3 sm:grid-cols-2" onSubmit={(event) => { event.preventDefault(); if (!fileError && selectedFiles.length && !uploadMutation.isPending) {
+            const data=new FormData(event.currentTarget); data.delete("drawingFile");
+            selectedFiles.forEach(file=>data.append("drawingFile",file,file.name)); uploadMutation.mutate(data);
+          } }}>
           <input name="projectTitle" required placeholder="Draft project title" className="rounded border border-slate-600 bg-slate-900 px-3 py-2 text-slate-100" />
           <input name="location" required placeholder="Site / location" className="rounded border border-slate-600 bg-slate-900 px-3 py-2 text-slate-100" />
           <input name="clientName" placeholder="Client name (optional)" className="rounded border border-slate-600 bg-slate-900 px-3 py-2 text-slate-100" />
           <label className="block min-w-0 text-sm text-slate-300">
             <span className="mb-1 block">Choose PDF drawings</span>
-            <input name="drawingFile" required type="file" multiple accept="application/pdf,.pdf"
+            <input ref={fileInput} name="drawingFile" type="file" multiple accept="application/pdf,.pdf"
               disabled={uploadMutation.isPending} onChange={(event) => chooseFiles(Array.from(event.currentTarget.files ?? []))}
               className="w-full rounded border border-slate-600 bg-slate-900 px-3 py-2 text-slate-300" />
           </label>
           {selectedFiles.length > 0 && <div className="min-w-0 rounded border border-slate-700 p-3 text-sm text-slate-300 sm:col-span-2">
             <p className="font-medium">{selectedFiles.length} PDF file(s) selected</p>
-            <ul className="mt-1 list-inside list-disc">{selectedFiles.slice(0, MAX_DRAWING_PDFS).map((file, index) =>
-              <li key={index} className="break-all">{file.name}</li>)}</ul>
+            <ul className="mt-1 space-y-1">{selectedFiles.map((file, index) =>
+              <li key={index} className="flex items-center justify-between gap-3 break-all"><span>{file.name}</span>
+                <button type="button" disabled={uploadMutation.isPending} className="shrink-0 text-red-300 hover:underline" aria-label={`Remove selected drawing ${file.name}`}
+                  onClick={()=>{
+                    const remaining=selectedFiles.filter((_,i)=>i!==index);
+                    if(fileInput.current){try{const dt=new DataTransfer();remaining.forEach(f=>dt.items.add(f));fileInput.current.files=dt.files;}catch{fileInput.current.value="";}}
+                    chooseFiles(remaining);
+                  }}>Remove</button>
+              </li>)}</ul>
           </div>}
           {reading && <div className="flex flex-wrap items-center gap-3 text-sm text-slate-300 sm:col-span-2">
             <span role="status">Reading the PDF title blocks…</span>
@@ -263,16 +305,20 @@ export default function DrawingUploadReview() {
             <div>
               <h3 ref={reviewHeading} tabIndex={-1} className="text-xl font-bold text-slate-100">Administrator Drawing Review</h3>
               <p className="text-sm text-slate-400">{review.job_title} · {review.status.replaceAll("_", " ")}</p>
+              {review.removal_available&&<button type="button" disabled={removeMutation.isPending||actionMutation.isPending} onClick={removeDraft}
+                className="mt-2 inline-flex items-center gap-1 rounded border border-red-500/60 px-3 py-1 text-sm text-red-300"><Trash2 className="h-4 w-4"/>Remove unused draft</button>}
             </div>
           </div>
           <ReviewSection title="Original Drawing Files">
             <ul className="space-y-1">
-              {(review.files ?? [{ position: 1, original_filename: review.original_filename }]).map((file) =>
-                <li key={file.position}><a href={`/api/drawing-intakes/${review.id}/file/${file.position}`} target="_blank" rel="noreferrer"
+              {(review.files ?? [{ position: 1, original_filename: review.original_filename, source_hash: review.source_hash }]).map((file) =>
+                <li key={file.position} className="flex flex-wrap items-center justify-between gap-2"><a href={`/api/drawing-intakes/${review.id}/file/${file.position}`} target="_blank" rel="noreferrer"
                   className="inline-flex max-w-full items-center break-all text-sm text-amber-300 hover:text-amber-200">
                   {file.original_filename}<ExternalLink aria-hidden="true" className="ml-1 h-4 w-4 shrink-0" />
-                </a></li>)}
+                </a>{review.removal_available&&review.sheet_removal_available&&(review.files?.length??1)>1&&<button type="button" disabled={removeMutation.isPending||actionMutation.isPending}
+                  className="text-sm text-red-300 hover:underline" aria-label={`Remove saved drawing ${file.original_filename}`} onClick={()=>removeSavedSheet(file)}>Remove</button>}</li>)}
             </ul>
+            {review.removal_available&&<p className="mt-2 text-xs text-slate-400">{review.sheet_removal_available?"Accidental sheets can be removed before review and pricing. Keep at least one PDF, or remove the unused draft.":"This pack has review information; original sheets must stay together."}</p>}
           </ReviewSection>
 
           <div className="grid gap-4 lg:grid-cols-2">
@@ -308,8 +354,8 @@ export default function DrawingUploadReview() {
               <p className="text-xs text-slate-400">Enter only values visible in the drawing or explicitly approved assumptions. Source evidence is mandatory.</p>
               <textarea id="drawing-review-json" value={reviewJson} onChange={(event) => setReviewJson(event.target.value)} rows={22} className="w-full rounded border border-slate-600 bg-slate-950 p-3 font-mono text-xs text-slate-200" />
               <div className="flex flex-wrap gap-2">
-                <Button variant="outline" onClick={saveReview} disabled={actionMutation.isPending}>Save Review</Button>
-                <Button onClick={() => actionMutation.mutate({ path: `/api/drawing-intakes/${review.id}/approve` })} disabled={actionMutation.isPending} className="bg-amber-500 text-slate-950 hover:bg-amber-400">Approve & Generate Versioned Budget Quote</Button>
+                <Button variant="outline" onClick={saveReview} disabled={actionMutation.isPending||removeMutation.isPending}>Save Review</Button>
+                <Button onClick={() => actionMutation.mutate({ path: `/api/drawing-intakes/${review.id}/approve` })} disabled={actionMutation.isPending||removeMutation.isPending} className="bg-amber-500 text-slate-950 hover:bg-amber-400">Approve & Generate Versioned Budget Quote</Button>
               </div>
             </div>
           )}

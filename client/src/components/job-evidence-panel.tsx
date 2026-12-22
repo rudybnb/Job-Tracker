@@ -55,6 +55,16 @@ export function JobEvidencePanel({jobId}:{jobId:string}) {
    set(pending.slice(saved));if(input.current)input.current.value="";setBusy(false);void files.refetch();void queryClient.invalidateQueries({queryKey:["/api/drawing-intakes","office-overview"]});
   }
  }
+ async function removeSaved(f:Evidence){
+  if(!window.confirm(`Remove "${f.original_filename}" from this job? A private recovery copy is retained.`))return;
+  setBusy(true);setMessage("");try{
+   const res=await fetch(`${endpoint}/${encodeURIComponent(f.id)}`,{method:"DELETE",credentials:"same-origin"});
+   const result=await res.json().catch(()=>({}));
+   if(!res.ok)throw new Error(result.error||"Could not remove file.");
+   setMessage("File removed. Other files and prices are unchanged.");
+  }catch(e){setMessage(e instanceof Error?e.message:"Could not remove file.");}
+  finally{setBusy(false);void files.refetch();void queryClient.invalidateQueries({queryKey:["/api/drawing-intakes","office-overview"]});}
+ }
  return <div className="space-y-3 py-2 text-sm">
   <p className="text-slate-400">Original files stay with this job. Transcription, product identification and repricing are not connected yet; saved files await review.</p>
   <div className="grid gap-3 sm:grid-cols-2">
@@ -62,23 +72,24 @@ export function JobEvidencePanel({jobId}:{jobId:string}) {
     <button type="button" className="rounded border border-amber-300 px-3 py-1" disabled={busy||starting} onClick={()=>recording?audio.current?.stop():void startRecording()}>{recording?"Stop recording":starting?"Opening microphone…":"Record voice note"}</button>
     <label className="block">Or attach existing audio<input ref={voiceInput} type="file" multiple accept="audio/*,.opus,.oga,.webm,.m4a,.mp3,.wav,.ogg" className="block w-full text-xs" disabled={busy||recording} onChange={e=>setVoiceFiles(Array.from(e.target.files||[]))}/></label>
     <label className="block">Room or context (optional)<textarea maxLength={2000} value={voiceNotes} onChange={e=>setVoiceNotes(e.target.value)} disabled={busy} className="block w-full rounded bg-slate-900 border border-slate-600 p-1"/></label>
-    {voiceFiles.length>0&&<ul>{voiceFiles.map((f,i)=><li key={i}>{f.name}</li>)}</ul>}
+    {voiceFiles.length>0&&<ul>{voiceFiles.map((f,i)=><li key={i} className="flex justify-between gap-2 break-all"><span>{f.name}</span><button type="button" disabled={busy||recording} className="shrink-0 text-red-300 hover:underline" onClick={()=>{setVoiceFiles(old=>old.filter((_,n)=>i!==n));if(voiceInput.current)voiceInput.current.value="";}}>Remove</button></li>)}</ul>}
     <button type="button" disabled={busy||recording||!voiceFiles.length} className="rounded bg-amber-300 text-slate-900 px-3 py-1 disabled:opacity-40" onClick={()=>void save("voice")}>Save voice notes</button>
    </section>
    <section className="rounded border border-slate-600 p-3 space-y-2"><h4 className="font-semibold text-amber-300">Client finishes &amp; pictures</h4>
     <label className="block">Attach pictures or specification lists<input ref={finishInput} type="file" multiple accept="image/jpeg,image/png,image/webp,.heic,.heif,.pdf,.xlsx,.docx,.csv,.txt" className="block w-full text-xs" disabled={busy} onChange={e=>setFinishFiles(Array.from(e.target.files||[]))}/></label>
     <label className="block">Room, preferred supplier or product link (optional)<textarea maxLength={2000} value={finishNotes} onChange={e=>setFinishNotes(e.target.value)} disabled={busy} placeholder="e.g. Kitchen tap, client likes this style, supplier if known" className="block w-full rounded bg-slate-900 border border-slate-600 p-1"/></label>
-    {finishFiles.length>0&&<ul>{finishFiles.map((f,i)=><li key={i}>{f.name}</li>)}</ul>}
+    {finishFiles.length>0&&<ul>{finishFiles.map((f,i)=><li key={i} className="flex justify-between gap-2 break-all"><span>{f.name}</span><button type="button" disabled={busy} className="shrink-0 text-red-300 hover:underline" onClick={()=>{setFinishFiles(old=>old.filter((_,n)=>i!==n));if(finishInput.current)finishInput.current.value="";}}>Remove</button></li>)}</ul>}
     <button type="button" disabled={busy||!finishFiles.length} className="rounded bg-amber-300 text-slate-900 px-3 py-1 disabled:opacity-40" onClick={()=>void save("finish")}>Save finishes &amp; pictures</button>
    </section>
   </div>
   {message&&<p role="status">{message}</p>}
   <p className="text-xs text-slate-400">15 MB per file · 50 files / 100 MB per job. No orders are placed.</p>
-  {files.isPending?<p>Loading attachments…</p>:files.isError?<p role="alert">{files.error.message}</p>:files.data.length===0?<p>No supporting files yet.</p>:<ul className="space-y-2">{files.data.map(f=><li key={f.id} className="border-t border-slate-600 pt-2"><a className="text-amber-300 break-all" href={`${endpoint}/${encodeURIComponent(f.id)}`} download>{f.original_filename}</a> · {f.kind==="voice"?"Voice note":"Finish reference"} · awaiting review{f.context&&<p className="whitespace-pre-wrap break-words">{f.context}</p>}</li>)}</ul>}
+  {files.isPending?<p>Loading attachments…</p>:files.isError?<p role="alert">{files.error.message}</p>:files.data.length===0?<p>No supporting files yet.</p>:<ul className="space-y-2">{files.data.map(f=><li key={f.id} className="border-t border-slate-600 pt-2"><a className="text-amber-300 break-all" href={`${endpoint}/${encodeURIComponent(f.id)}`} download>{f.original_filename}</a> · {f.kind==="voice"?"Voice note":"Finish reference"} · awaiting review <button type="button" disabled={busy||recording} className="ml-2 text-red-300 hover:underline" aria-label={`Remove saved attachment ${f.original_filename}`} onClick={()=>void removeSaved(f)}>Remove</button>{f.context&&<p className="whitespace-pre-wrap break-words">{f.context}</p>}</li>)}</ul>}
  </div>;
 }
 export function JobEvidenceSelector(){
  const [job,setJob]=useState("");const jobs=useQuery({queryKey:["job-evidence-jobs"],queryFn:({signal})=>getJson<Job[]>("/api/job-evidence/jobs",signal),retry:false,refetchOnMount:"always"});
+ useEffect(()=>{if(job&&jobs.data&&!jobs.data.some(j=>j.id===job))setJob("");},[job,jobs.data]);
  return <section className="mt-6 rounded-lg border bg-slate-800 border-slate-700 p-4 text-slate-100">
   <h2 className="font-semibold text-amber-300">Supporting job information</h2><p className="text-sm text-slate-400">Select the job once, then attach the voice notes and client choices. Original drawings remain unchanged.</p>
   {jobs.isPending?<p>Loading jobs…</p>:jobs.isError?<p role="alert">{jobs.error.message}</p>:<label className="block my-2">Choose existing job<select aria-label="Supporting files job" value={job} onChange={e=>setJob(e.target.value)} className="block max-w-full rounded border border-slate-600 bg-slate-900 p-2"><option value="">Select a job</option>{jobs.data.map(j=><option key={j.id} value={j.id}>{j.client_name?j.client_name+" · ":""}{j.title} · {j.location}</option>)}</select></label>}

@@ -74,6 +74,9 @@ class MemoryDrawingRepository implements DrawingWorkflowRepository {
   async list() { return []; }
   async get() { return null; }
   async getFile() { return null; }
+  removed: Array<{id:string;jobId:string;position?:number;hash?:string;actor:string}>=[];
+  async removeSheet(id:string,jobId:string,position:number,hash:string,actor:string){this.removed.push({id,jobId,position,hash,actor});return {removed:true};}
+  async removeDraft(id:string,jobId:string,actor:string){this.removed.push({id,jobId,actor});return {removed:true};}
   attached: Array<{id: string; revision: string; filename: string; bytes: Buffer}> = [];
   async attachReportForCurrentRevision(id: string, revision: string, filename: string, bytes: Buffer) {
     if (revision !== "example-v1" || bytes.subarray(0, 5).toString() !== "%PDF-") throw new (await import("../server/drawing-workflow-repository.ts")).DrawingWorkflowError("Invalid or stale report", 409);
@@ -324,4 +327,25 @@ test("private report upload requires administrator and same-origin browser, bind
     assert.equal(repo.attached[0].bytes.toString(), bytes);
     assert.equal(repo.attached[0].filename, "Private estimate.pdf");
   });
+});
+
+test("drawing draft and saved sheet removals require administrator, origin, and exact target",async()=>{
+ const id="985ae36f-730a-4839-93c0-03451d7a37db",sourceHash="a".repeat(64);
+ await withServer(false,async(base,repo)=>{
+  assert.equal((await fetch(base+"/api/drawing-intakes/"+id,{method:"DELETE",headers:{Origin:base,"Sec-Fetch-Site":"same-origin","Content-Type":"application/json"},body:JSON.stringify({jobId:"draft"})})).status,401);
+  assert.equal(repo.removed.length,0);
+ });
+ await withServer(true,async(base,repo)=>{
+  const url=base+"/api/drawing-intakes/"+id;
+  const valid={Origin:base,"Sec-Fetch-Site":"same-origin","Content-Type":"application/json"};
+  const remove=(path:string,body:unknown,headers=valid)=>fetch(url+path,{method:"DELETE",headers,body:JSON.stringify(body)});
+  assert.equal((await remove("",{jobId:"draft"},{...valid,Origin:"https://other.example"})).status,403);
+  assert.equal((await remove("/file/2",{jobId:"draft",sourceHash:"invalid"})).status,400);
+  assert.equal((await remove("/file/11",{jobId:"draft",sourceHash})).status,404);
+  assert.equal(repo.removed.length,0);
+  assert.equal((await remove("/file/2",{jobId:"draft",sourceHash})).status,200);
+  assert.deepEqual(repo.removed[0],{id,jobId:"draft",position:2,hash:sourceHash,actor:"drawing-reviewer"});
+  assert.equal((await remove("",{jobId:"draft"})).status,200);
+  assert.deepEqual(repo.removed[1],{id,jobId:"draft",actor:"drawing-reviewer"});
+ });
 });

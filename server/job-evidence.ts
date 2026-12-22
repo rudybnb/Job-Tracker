@@ -1,6 +1,6 @@
 import express, { type RequestHandler } from "express";
 import multer from "multer";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import type { Sql } from "postgres";
 import { requireAdmin } from "./integration-review-route";
 
@@ -63,6 +63,20 @@ export class PostgresJobEvidence {
       return {id:row.id,reused:false};
     });
   }
+  // Removal is scoped by the underlying job and exact file ID. Keep a private recovery copy.
+  async remove(jobId:string,id:string,actor:string){
+    return this.sql.begin(async tx=>{
+      const [job]=await tx`SELECT id FROM jobs WHERE id=${jobId} FOR UPDATE`;
+      if(!job)throw new EvidenceError("Job not found.",404);
+      const operation=randomUUID();
+      const archived=await tx`INSERT INTO job_intake_removal_archive(operation_id,job_id,actor,entity_kind,snapshot)
+        SELECT ${operation},job_id,${actor},'job_evidence',to_jsonb(e) FROM job_evidence e WHERE e.job_id=${jobId} AND e.id::text=${id} RETURNING id`;
+      if(archived.length!==1)throw new EvidenceError("Attachment not found.",404);
+      const deleted=await tx`DELETE FROM job_evidence WHERE job_id=${jobId} AND id::text=${id} RETURNING id`;
+      if(deleted.length!==1)throw new EvidenceError("Attachment changed; nothing was removed.",409);
+      return {removed:true};
+    });
+  }
   async download(jobId:string,id:string){
     const [row]=await this.sql`SELECT original_filename, mime_type, file_size, source_hash, original_file_base64 FROM job_evidence WHERE job_id=${jobId} AND id::text=${id}`;
     if(!row)throw new EvidenceError("Attachment not found.",404);
@@ -72,7 +86,7 @@ export class PostgresJobEvidence {
   }
 }
 
-type Store=Pick<PostgresJobEvidence,"jobs"|"list"|"save"|"download">;
+type Store=Pick<PostgresJobEvidence,"jobs"|"list"|"save"|"download"|"remove">;
 export function createJobEvidenceRouter(store:Store){
  const router=express.Router();
  router.use("/api/job-evidence",requireAdmin as RequestHandler,(req,res,next)=>{
@@ -92,6 +106,11 @@ export function createJobEvidenceRouter(store:Store){
    const f=await store.download(req.params.jobId,req.params.id);
    res.setHeader("X-Content-Type-Options","nosniff");res.setHeader("Content-Security-Policy","default-src 'none'; sandbox");res.attachment(f.filename);res.type("application/octet-stream").send(f.buffer);
  }catch(e){reject(res,e);}});
+ router.delete("/api/job-evidence/:jobId/:id",async(req,res)=>{
+   if(req.get("Origin")!==`${req.protocol}://${req.get("Host")}`||req.get("Sec-Fetch-Site")!=="same-origin"){res.status(403).json({error:"Use your signed-in JobTracker office."});return;}
+   try{const s=req.session as any;const actor=String(s?.username||s?.adminName||s?.userId||"admin").slice(0,160);
+   res.json(await store.remove(req.params.jobId,req.params.id,actor));}catch(e){reject(res,e);}
+ });
  router.post("/api/job-evidence/:jobId",(req,res)=>{
    if(req.get("Origin")!==`${req.protocol}://${req.get("Host")}`||req.get("Sec-Fetch-Site")!=="same-origin"){res.status(403).json({error:"Use your signed-in JobTracker office."});return;}
    upload(req,res,async e=>{try{

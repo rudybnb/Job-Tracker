@@ -37,3 +37,18 @@ test("private upload and download, job separation, same-origin constraint and in
   assert.equal((await fetch(base+"/api/job-evidence/a/2")).status,401);
  }finally{await new Promise<void>(r=>server.close(()=>r()));}
 });
+
+test("supporting file removal requires same-origin administrator and exact job/file",async()=>{
+ const called:any[]=[];
+ const repo={remove:async(jobId:string,id:string,actor:string)=>{if(jobId!=="job-a"||id!=="file-a")throw new EvidenceError("Attachment not found.",404);called.push({jobId,id,actor});return {removed:true};}};
+ const app=express();app.use((req,_res,next)=>{if(req.get("x-test-admin")==="yes")(req as any).session={role:"admin",username:"fixture"};next();});
+ app.use(createJobEvidenceRouter(repo as any));const server=app.listen(0,"127.0.0.1");await new Promise<void>(r=>server.once("listening",()=>r()));const base="http://127.0.0.1:"+(server.address() as AddressInfo).port;
+ const path="/api/job-evidence/job-a/file-a",valid={"x-test-admin":"yes",origin:base,"Sec-Fetch-Site":"same-origin"};
+ try{
+  assert.equal((await fetch(base+path,{method:"DELETE"})).status,401);
+  assert.equal((await fetch(base+path,{method:"DELETE",headers:{...valid,origin:"https://other.example"}})).status,403);
+  assert.equal((await fetch(base+"/api/job-evidence/job-b/file-a",{method:"DELETE",headers:valid})).status,404);
+  const ok=await fetch(base+path,{method:"DELETE",headers:valid});assert.equal(ok.status,200);assert.equal(ok.headers.get("cache-control"),"private, no-store");
+  assert.deepEqual(called,[{jobId:"job-a",id:"file-a",actor:"fixture"}]);
+ }finally{await new Promise<void>(r=>server.close(()=>r()));}
+});
