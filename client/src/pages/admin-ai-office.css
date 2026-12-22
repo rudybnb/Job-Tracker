@@ -186,3 +186,19 @@
   .jt-note-stage-count{display:none}
   .jt-note-arrow{width:18px}
 }
+
+/* The real and practice queues never mix. Connected jobs are explicitly selected. */
+.jt-mode-controls{display:flex;flex-wrap:wrap;align-items:center;justify-content:flex-end;gap:5px}
+.jt-composer .jt-live-job{grid-column:1/-1;min-width:0}
+.jt-live-job select{width:100%;text-overflow:ellipsis}
+.jt-live-job small{font-size:.65rem;color:var(--muted)}
+.jt-desk small[data-state="Not linked"]{color:#a4afbe}
+.jt-check-result{border-top:1px solid var(--line);margin-top:7px;padding-top:5px}
+.jt-check-result p{margin:4px 0;overflow-wrap:anywhere}
+.jt-check-result ul{padding-left:19px;color:var(--muted);font-size:.8rem;margin:5px 0}
+.jt-live-composer .jt-live-job{grid-column:auto}
+.jt-live-composer .jt-composer-input{grid-column:1/-1}
+@media(max-width:1040px) and (min-width:821px){.jt-live-composer .jt-live-job{grid-column:1/-1}}
+@media(max-width:490px){.jt-live-composer .jt-live-job{grid-column:1/-1}}
+
+.jt-mode-controls .jt-pill{display:inline-flex}

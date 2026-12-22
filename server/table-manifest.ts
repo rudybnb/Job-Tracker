@@ -14,6 +14,7 @@ export interface TableOwnershipManifest {
 export const TABLE_OWNERSHIP_MANIFEST: TableOwnershipManifest = {
   canonical: [
     "admin_inspections",
+    "ai_office_task",
     "admin_settings",
     "agencies",
     "agency_workers",
@@ -39,6 +40,7 @@ export const TABLE_OWNERSHIP_MANIFEST: TableOwnershipManifest = {
     "drawing_intake",
     "drawing_intake_file",
     "drawing_working_estimate",
+    "drawing_working_estimate_report",
     "email_records",
     "goods_receipt",
     "goods_receipt_line",

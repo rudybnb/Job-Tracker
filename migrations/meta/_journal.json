@@ -204,6 +204,13 @@
       "when": 1787673600008,
       "tag": "0028_drawing_working_estimate_reports",
       "breakpoints": true
+    },
+    {
+      "idx": 29,
+      "version": "7",
+      "when": 1787673600009,
+      "tag": "0029_ai_office_estimate_checks",
+      "breakpoints": true
     }
   ]
 }

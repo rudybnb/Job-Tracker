@@ -8,6 +8,9 @@ export type TimedOfficeWork<R extends string = string> = {
   stageSince?: number;
   /** Measured simulated run, frozen on moving to review. */
   lastRunMs?: number;
+  /** Present only for server-recorded, completed check units. */
+  progressDone?: number;
+  progressTotal?: number;
 };
 
 const priority: Record<OfficeStage, number> = {
@@ -50,13 +53,15 @@ export function shortOfficeInstruction(instruction: string, length = 58): string
 
 export function officeTaskNote(task: TimedOfficeWork, now: number) {
   const timed = task.stageSince === undefined ? undefined : formatOfficeElapsed(now-task.stageSince);
-  const step = task.stage === "Triage" ? 0 : task.stage === "Queued" ? 1 : task.stage === "Working" ? 2 : 3;
+  const live=Number.isInteger(task.progressDone)&&task.progressTotal===3;
+  const step=live?Math.max(0,Math.min(3,task.progressDone!)):task.stage==="Triage"?0:task.stage==="Queued"?1:task.stage==="Working"?2:3;
   const duration = task.stage === "Needs review" || task.stage === "Done"
-    ? task.lastRunMs === undefined ? "No timed run" : "Run "+formatOfficeElapsed(task.lastRunMs)
+    ? task.lastRunMs === undefined ? "No timed run" : "Run "+(live&&task.lastRunMs<1000?"<1s":formatOfficeElapsed(task.lastRunMs))
     : (task.stage === "Working" ? "Active " : "Wait ") + (timed ?? "—");
   return {
     text: shortOfficeInstruction(task.instruction), duration, step,
-    label: task.stage === "Triage" ? "Awaiting assignment" : "Workflow stage "+step+" of 3",
+    label: live ? "Saved-record checks completed "+step+" of 3" : task.stage === "Triage" ? "Awaiting assignment" : "Workflow stage "+step+" of 3",
+    percent:live?Math.round(step/3*100):undefined,
     // Step counts indicate demo workflow state, never a real completion percentage.
   };
 }

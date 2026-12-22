@@ -36,6 +36,8 @@ import { createJarvisReadApiDispatcher } from "./jarvis-read-api-scope.ts";
 import { createWorkerRouter } from "./worker-routes.ts";
 import { createDrawingWorkflowRouter } from "./drawing-workflow-routes.ts";
 import { PostgresDrawingWorkflowRepository } from "./drawing-workflow-repository.ts";
+import { PostgresOfficeAgent, createOfficeWorker } from "./ai-office-agent.ts";
+import { createOfficeAgentRouter } from "./ai-office-agent-route.ts";
 
 const app = express();
 app.set("trust proxy", 1);
@@ -122,6 +124,9 @@ app.use(session({
 }));
 
 app.use(createDrawingWorkflowRouter(new PostgresDrawingWorkflowRepository(client)));
+const officeAgent = new PostgresOfficeAgent(client);
+const officeWorker = createOfficeWorker(officeAgent);
+app.use(createOfficeAgentRouter(officeAgent,()=>officeWorker.kick()));
 
 // Admin-only Jarvis shadow review inbox. Records human review decisions ONLY;
 // never creates or modifies operational Job Tracker data. Mounted after
@@ -326,5 +331,6 @@ async function startAutomaticLogoutService() {
     reusePort: process.platform !== 'win32',
   }, () => {
     log(`serving on port ${port} (host ${host})`);
+    void officeWorker.start();
   });
 })();
