@@ -1,3 +1,4 @@
+import { JobEvidencePanel } from "@/components/job-evidence-panel";
 import { useState, type FormEvent } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { drawingTypes, drawingStatuses, phases } from "../../../shared/working-estimate";
@@ -50,6 +51,11 @@ function AttachPrivateReport({ id, revision, onAttached }: { id: string; revisio
   </form>;
 }
 
+function SupportingFiles({jobId,count}:{jobId:string;count:number}) {
+  const [open,setOpen]=useState(false);
+  return <details onToggle={e=>setOpen(e.currentTarget.open)}><summary>Voice notes &amp; client finishes{count>0?` · ${count} awaiting review`:""}</summary>{open&&<JobEvidencePanel jobId={jobId}/>}</details>;
+}
+
 export default function AiOfficeJobs() {
   const jobs = useQuery({
     queryKey: ["/api/drawing-intakes", "office-overview"],
@@ -95,6 +101,7 @@ export default function AiOfficeJobs() {
                 {check && <p>{check.evidence}</p>}</li>;
             })}</ul>
           </details>
+          {row.job_id && <SupportingFiles jobId={row.job_id} count={row.supporting_evidence_count??0}/>}
           <details><summary>Phases &amp; workings</summary>
             {estimate ? <>
               <dl className="jt-office-phases" aria-label="Phase prices excluding VAT">

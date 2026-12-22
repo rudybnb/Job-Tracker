@@ -129,7 +129,9 @@ export class PostgresDrawingWorkflowRepository implements DrawingWorkflowReposit
   }
 
   async listOffice(): Promise<unknown[]> {
-    const jobs = await this.list() as Array<{ id: string }>;
+    const jobs = await this.list() as Array<{ id: string; job_id: string }>;
+    const evidence = await this.sql`SELECT job_id, count(*)::int AS count FROM job_evidence GROUP BY job_id`;
+    const evidenceCounts = new Map(evidence.map(row => [row.job_id, row.count]));
     const snapshots = await this.sql`
       SELECT DISTINCT ON (w.drawing_intake_id) w.drawing_intake_id,
         CASE WHEN w.file_hashes = (
@@ -147,7 +149,7 @@ export class PostgresDrawingWorkflowRepository implements DrawingWorkflowReposit
     const byId = new Map(snapshots.map(row => [row.drawing_intake_id, row]));
     return jobs.map(job => {
       const snapshot = byId.get(job.id);
-      return { ...job, working_estimate: snapshot?.working_estimate ?? null,
+      return { ...job, supporting_evidence_count: evidenceCounts.get(job.job_id) ?? 0, working_estimate: snapshot?.working_estimate ?? null,
         working_estimate_report_available: !!snapshot?.working_estimate && snapshot.report_available === true,
         estimate_needs_recheck: !!snapshot && snapshot.working_estimate === null };
     });

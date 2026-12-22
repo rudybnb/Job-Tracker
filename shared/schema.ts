@@ -55,6 +55,29 @@ title: text("title").notNull(),
   budgetLedger: text("budget_ledger"),
 });
 
+export const jobEvidence = pgTable("job_evidence", {
+  id: uuid("id").primaryKey().defaultRandom(),
+  jobId: varchar("job_id").notNull().references(() => jobs.id, { onDelete: "restrict" }),
+  kind: text("kind").notNull(),
+  originalFilename: text("original_filename").notNull(),
+  mimeType: text("mime_type").notNull(),
+  fileSize: integer("file_size").notNull(),
+  sourceHash: varchar("source_hash", { length: 64 }).notNull(),
+  originalFileBase64: text("original_file_base64").notNull(),
+  context: text("context").notNull().default(""),
+  createdBy: text("created_by").notNull(),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+}, (table) => [
+  uniqueIndex("job_evidence_job_id_kind_source_hash_key").on(table.jobId, table.kind, table.sourceHash),
+  index("job_evidence_job_created_idx").on(table.jobId, table.createdAt),
+  check("job_evidence_kind_check", sql`${table.kind} IN ('voice','finish')`),
+  check("job_evidence_original_filename_check", sql`length(${table.originalFilename}) BETWEEN 1 AND 255`),
+  check("job_evidence_file_size_check", sql`${table.fileSize} BETWEEN 1 AND 15728640`),
+  check("job_evidence_source_hash_check", sql`${table.sourceHash} ~ '^[0-9a-f]{64}$'`),
+  check("job_evidence_context_check", sql`length(${table.context}) <= 2000`),
+  check("job_evidence_created_by_check", sql`length(${table.createdBy}) BETWEEN 1 AND 160`),
+]);
+
 export const clients = pgTable("clients", {
   id: uuid("id").primaryKey().defaultRandom(),
   name: text("name").notNull(),

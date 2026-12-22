@@ -1,5 +1,6 @@
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import UploadCsv from "@/components/upload-csv";
+import { JobEvidenceSelector } from "@/components/job-evidence-panel";
 import DrawingUploadReview from "@/components/drawing-upload-review";
 import { FileText, Clock, CheckCircle, XCircle, AlertCircle, Trash2 } from "lucide-react";
 import { useToast } from "@/hooks/use-toast";
@@ -134,6 +135,7 @@ export default function UploadJob() {
 
       <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8">
         <DrawingUploadReview />
+        <JobEvidenceSelector />
 
         <div className="mt-8 grid grid-cols-1 lg:grid-cols-2 gap-8">
           {/* Upload Section */}

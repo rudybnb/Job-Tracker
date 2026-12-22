@@ -2,6 +2,8 @@ import { workingEstimateSchema } from "./working-estimate";
 
 export type OfficeIntake = {
   id: string;
+  job_id?: string;
+  supporting_evidence_count?: number;
   job_title: string;
   client_name: string | null;
   location: string | null;

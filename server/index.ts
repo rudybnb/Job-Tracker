@@ -34,6 +34,7 @@ import { createJarvisIdentityResolverRouter, SqlJarvisIdentityResolver } from ".
 import { createJarvisReadApiRouter, SqlJarvisReadRepository } from "./jarvis-read-api.ts";
 import { createJarvisReadApiDispatcher } from "./jarvis-read-api-scope.ts";
 import { createWorkerRouter } from "./worker-routes.ts";
+import { createJobEvidenceRouter, PostgresJobEvidence } from "./job-evidence.ts";
 import { createDrawingWorkflowRouter } from "./drawing-workflow-routes.ts";
 import { PostgresDrawingWorkflowRepository } from "./drawing-workflow-repository.ts";
 import { PostgresOfficeAgent, createOfficeWorker } from "./ai-office-agent.ts";
@@ -124,6 +125,7 @@ app.use(session({
 }));
 
 app.use(createDrawingWorkflowRouter(new PostgresDrawingWorkflowRepository(client)));
+app.use(createJobEvidenceRouter(new PostgresJobEvidence(client)));
 const officeAgent = new PostgresOfficeAgent(client);
 const officeWorker = createOfficeWorker(officeAgent);
 app.use(createOfficeAgentRouter(officeAgent,()=>officeWorker.kick()));
