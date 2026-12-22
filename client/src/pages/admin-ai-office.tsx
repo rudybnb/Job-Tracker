@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type FormEvent } from "react";
 import "./admin-ai-office.css";
 import AiOfficeJobs from "./ai-office-jobs";
 import bridgeArtwork from "./assets/ai-office-bridge.webp";
+import { officeTaskNote, selectOfficeTask, transitionOfficeTask, type OfficeStage, type TimedOfficeWork } from "@shared/ai-office-task-note";
 
 const desks = [
   {id:"est", name:"Estimating", short:"EST", position:"est", cadence:"When drawings arrive", source:"Drawing pack"},
@@ -13,8 +14,8 @@ const desks = [
 ] as const;
 type Desk = typeof desks[number]["id"];
 type Recipient = Desk | "manager";
-type Stage = "Triage" | "Queued" | "Working" | "Needs review" | "Done";
-type Work = {id:number; to:Recipient; instruction:string; stage:Stage};
+type Stage = OfficeStage;
+type Work = TimedOfficeWork<Recipient>;
 type Chat = {id:number; speaker:"You"|"Office"; text:string};
 type View = "office"|"tracker"|"review"|"checks";
 const initial: Work[] = [{id:1,to:"est",instruction:"Sample: confirm the proposed wall height before pricing.",stage:"Needs review"},{id:2,to:"site",instruction:"Sample: check a missing end-of-shift clock-out.",stage:"Queued"}];
@@ -34,13 +35,33 @@ function suggest(text:string): Recipient {
   return hits.length===1?hits[0][0]:"manager";
 }
 
+function TaskCallout({ recipient, task, extra }: {recipient: Recipient; task:Work; extra:number}) {
+  const [now,setNow]=useState(()=>Date.now());
+  useEffect(()=>{
+    setNow(Date.now());
+    if(task.stage==="Needs review"||task.stage==="Done"||task.stageSince===undefined)return;
+    const timer=window.setInterval(()=>setNow(Date.now()),1000);
+    return ()=>window.clearInterval(timer);
+  },[task.id,task.stage,task.stageSince]);
+  const note=officeTaskNote(task,now);
+  return <div id={"jt-task-note-"+recipient} className={"jt-task-note jt-note-"+recipient} data-stage={task.stage} data-task-id={task.id}>
+    <div className="jt-note-handwriting" aria-hidden="true" title={task.instruction}><span>{note.text}</span>{extra>0&&<sup aria-label={extra+" more open tasks"}>+{extra}</sup>}</div>
+    <div className="jt-note-meta" aria-hidden="true" title={note.label+" (demo; stage indicator, not a completion percentage)"}>
+      <span className="jt-note-duration">{note.duration}</span>
+      <span className="jt-note-progress" role="img" aria-label={note.label}>{[1,2,3].map(n=><i key={n} data-filled={n<=note.step}/>)}</span><span className="jt-note-stage-count">{note.step}/3</span>
+    </div>
+    <svg className="jt-note-arrow" viewBox="0 0 44 24" aria-hidden="true"><path d="M3 2 Q15 17 38 19 M30 13 L38 19 L29 22" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"/></svg>
+    <span className="jt-note-sr">Demo task: {task.instruction}. {task.stage}. {note.duration}. {note.label}.{extra>0?" "+extra+" more open tasks.":""}</span>
+  </div>;
+}
+
 export default function AdminAiOffice({standalone=false}:{standalone?:boolean}={}) {
   const [view,setView]=useState<View>("office");
   const [bridgeFailed,setBridgeFailed]=useState(false);
   const [to,setTo]=useState<Recipient>("manager");
   const [filter,setFilter]=useState<Recipient|"all">("all");
   const [instruction,setInstruction]=useState("");
-  const [work,setWork]=useState<Work[]>(initial);
+  const [work,setWork]=useState<Work[]>(()=>initial.map(item=>item.stage==="Queued"?{...item,stageSince:Date.now()}:item));
   const [paused,setPaused]=useState<Partial<Record<Desk,boolean>>>({});
   const [focusWork,setFocusWork]=useState<number|null>(null);
   const [chat,setChat]=useState<Chat[]>([{id:0,speaker:"Office",text:"Tell me what needs doing or choose a department. This is an offline demo: you can follow a task from instruction to review without changing any job records."}]);
@@ -51,6 +72,7 @@ export default function AdminAiOffice({standalone=false}:{standalone?:boolean}={
   useEffect(()=>{if(history.current) history.current.scrollTop=history.current.scrollHeight;},[chat]);
   const count=(stage:Stage)=>work.filter(item=>item.stage===stage).length;
   const active=work.filter(item=>item.stage!=="Done").length;
+  const managerNote=selectOfficeTask(work,"manager");
   const shown=work.filter(item=>(view!=="review"||item.stage==="Needs review")&&(filter==="all"||item.to===filter));
   const post=(speaker:Chat["speaker"],text:string)=>{
     const id=++messageId.current;
@@ -74,12 +96,14 @@ export default function AdminAiOffice({standalone=false}:{standalone?:boolean}={
     const duplicate=work.find(item=>item.to===selected&&item.instruction.toLowerCase()===value.toLowerCase()&&item.stage!=="Done");
     if(duplicate){post("Office","That instruction is already open as demo task #"+duplicate.id+". No duplicate created.");return;}
     const id=++seq.current;
-    setWork(old=>[...old,{id,to:selected,instruction:value,stage:selected==="manager"?"Triage":"Queued"}]);
+    const stageSince=Date.now();
+    setWork(old=>[...old,{id,to:selected,instruction:value,stage:selected==="manager"?"Triage":"Queued",stageSince}]);
     setFocusWork(id);setFilter("all");setView("tracker");
     post("Office",selected==="manager"?"Demo task #"+id+" is in manager triage. Pick a department in the tracker before starting it.":"Demo task #"+id+" queued for "+deskName(selected)+". Track it in the right-hand panel. Nothing is running outside this preview.");
   }
   function advance(item:Work, stage:Stage) {
-    setWork(old=>old.map(row=>row.id===item.id?{...row,stage}:row));
+    const now=Date.now();
+    setWork(old=>old.map(row=>row.id===item.id?transitionOfficeTask(row,stage,now):row));
     post("Office","Demo task #"+item.id+" · "+deskName(item.to)+" → "+stage+". "+(stage==="Needs review"?"The item is now in Task reviews (demo). No work was actually performed.":stage==="Done"?"Review recorded in this preview only.":""));
   }
 
@@ -113,17 +137,19 @@ export default function AdminAiOffice({standalone=false}:{standalone?:boolean}={
               <path d="M307 54 398 29 491 54 491 85 398 61 307 85Z" fill="#1a4561" stroke="#5f91ae"/>
               <path d="M327 67 398 48 471 67" fill="none" stroke="#9ac7d9" strokeWidth="2"/>
             </svg>}
-            <button className="jt-desk jt-manager" aria-label="Office Manager: give instructions" title="Talk to the Office Manager (demo)" onClick={()=>{setTo("manager");input.current?.focus();}}>
+            <button className="jt-desk jt-manager" aria-describedby={managerNote.task?"jt-task-note-manager":undefined} aria-label="Office Manager: give instructions" title={managerNote.task?managerNote.task.instruction:"Talk to the Office Manager (demo)"} onClick={()=>{setTo("manager");input.current?.focus();}}>
               {bridgeFailed?<span className="jt-workstation" aria-hidden="true"><i></i><b>GM</b></span>:null}
               <span className="jt-desk-badge"><strong>Office Manager</strong><span className="jt-desk-short" aria-hidden="true">GM</span><small>{bridgeFailed?"Gives work to desks":"Talk to manager"}</small></span>
             </button>
+            {managerNote.task&&<TaskCallout key={managerNote.task.id} recipient="manager" task={managerNote.task} extra={managerNote.extra}/>}
             {desks.map(d=>{
+              const current=selectOfficeTask(work,d.id);
               const tasks=work.filter(item=>item.to===d.id&&item.stage!=="Done");
               const state=tasks.some(item=>item.stage==="Working")?"Working":tasks.some(item=>item.stage==="Needs review")?"Review":tasks.length?"Queued":"Idle";
-              return <button key={d.id} className={"jt-desk jt-desk-"+d.position} aria-label={d.name+" "+state+" (demo)"} aria-pressed={view==="tracker"&&filter===d.id} title={d.name+": "+state+" (demo)"} onClick={()=>openDesk(d.id)}>
+              return <div className="jt-desk-slot" key={d.id}><button className={"jt-desk jt-desk-"+d.position} aria-describedby={current.task?"jt-task-note-"+d.id:undefined} aria-label={d.name+" "+state+" (demo)"} aria-pressed={view==="tracker"&&filter===d.id} title={current.task?current.task.instruction:d.name+": "+state+" (demo)"} onClick={()=>openDesk(d.id)}>
                 {bridgeFailed?<span className="jt-workstation" aria-hidden="true"><i></i><b>{d.short}</b></span>:null}
                 <span className="jt-desk-badge"><strong>{d.name}</strong><span className="jt-desk-short" aria-hidden="true">{d.short}</span><small data-state={state}>{state}</small></span>
-              </button>;
+              </button>{current.task&&<TaskCallout key={current.task.id} recipient={d.id} task={current.task} extra={current.extra}/>}</div>;
             })}
           </div>
           </div>
@@ -169,7 +195,8 @@ export default function AdminAiOffice({standalone=false}:{standalone?:boolean}={
           {item.stage==="Triage"&&<label>Assign department<select aria-label={"Assign department for task "+item.id} value="" onChange={event=>{
             const value=event.target.value as Desk;
             if(!value)return;
-            setWork(old=>old.map(row=>row.id===item.id?{...row,to:value,stage:"Queued"}:row));
+            const now=Date.now();
+            setWork(old=>old.map(row=>row.id===item.id?{...transitionOfficeTask(row,"Queued",now),to:value}:row));
             post("Office","Demo task #"+item.id+" assigned to "+deskName(value)+".");
           }}><option value="">Choose a department</option>{desks.map(d=><option key={d.id} value={d.id}>{d.name}</option>)}</select></label>}
           {item.stage==="Needs review"&&<p>Demo result only. Confirm against the original evidence before using it.</p>}
