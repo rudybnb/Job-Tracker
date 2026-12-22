@@ -4,7 +4,7 @@ import { useQuery } from "@tanstack/react-query";
 import { isSavedEstimateCheck, type LiveOfficeState, type LiveOfficeTask } from "@shared/ai-office-live";
 import AiOfficeJobs from "./ai-office-jobs";
 import bridgeArtwork from "./assets/ai-office-bridge.webp";
-import { officeTaskNote, selectOfficeTask, transitionOfficeTask, type OfficeStage, type TimedOfficeWork } from "@shared/ai-office-task-note";
+import { officeTaskNote, selectOfficeTask, transitionOfficeTask, formatOfficeElapsed, shortOfficeInstruction, type OfficeStage, type TimedOfficeWork } from "@shared/ai-office-task-note";
 
 const desks = [
   {id:"est", name:"Estimating", short:"EST", position:"est", cadence:"When drawings arrive", source:"Drawing pack"},
@@ -46,6 +46,12 @@ async function getLiveOffice(signal:AbortSignal):Promise<LiveOfficeState & {rece
 }
 const money=(pence:number)=>new Intl.NumberFormat("en-GB",{style:"currency",currency:"GBP"}).format(pence/100);
 
+function AutoCallout({detail,startedAt}:{detail:string;startedAt:string}){
+  const [now,setNow]=useState(Date.now());
+  useEffect(()=>{const timer=window.setInterval(()=>setNow(Date.now()),1000);return ()=>window.clearInterval(timer);},[startedAt]);
+  const duration=formatOfficeElapsed(now-Date.parse(startedAt));
+  return <div id="jt-task-note-est" className="jt-task-note jt-note-est" data-stage="Working"><div className="jt-note-handwriting" title={detail}>{shortOfficeInstruction(detail)}</div><div className="jt-note-meta"><span className="jt-note-duration">Active {duration}</span><span>Working</span></div><span className="jt-note-sr">Automatic estimating: {detail}. Active {duration}.</span></div>;
+}
 function TaskCallout({ recipient, task, extra }: {recipient: Recipient; task:Work; extra:number}) {
   const [now,setNow]=useState(()=>Date.now());
   useEffect(()=>{
@@ -73,6 +79,12 @@ export default function AdminAiOffice({standalone=false}:{standalone?:boolean}={
   const live=mode==="live";
   const liveQuery=useQuery({queryKey:["ai-office-live-tasks"],queryFn:({signal})=>getLiveOffice(signal),enabled:live&&!standalone,retry:1,refetchInterval:query=>query.state.data?.tasks?.some(t=>t.stage==="Queued"||t.stage==="Working")?1200:7000,refetchIntervalInBackground:false});
   const liveReady=live&&liveQuery.isSuccess;
+  const intake=useQuery({queryKey:["office-intake-progress"],enabled:live&&!standalone,retry:false,refetchInterval:3000,queryFn:async({signal})=>{
+    const r=await fetch("/api/ai-office/intake-status",{signal,credentials:"same-origin",cache:"no-store"});
+    if(!r.ok)throw new Error("Automatic intake unavailable");
+    return r.json() as Promise<{enabled:boolean;drive:boolean;estimating:boolean;tasks:{stage:string;detail:string;started_at:string}[]}>;
+  }});
+  const autoRunning=live&&intake.data?.enabled?intake.data.tasks.find(t=>t.stage==="Working"):undefined;
   const [selectedJobId,setSelectedJobId]=useState("");
   const [submitting,setSubmitting]=useState(false);
   const [reviewBusy,setReviewBusy]=useState<number|null>(null);
@@ -95,7 +107,7 @@ export default function AdminAiOffice({standalone=false}:{standalone?:boolean}={
   useEffect(()=>{if(history.current) history.current.scrollTop=history.current.scrollHeight;},[chat]);
   const clockOffset=liveQuery.data&&Number.isFinite(liveQuery.data.serverNow)?liveQuery.data.receivedAt-liveQuery.data.serverNow:0;
   const work:Work[]=live?(liveReady?(liveQuery.data?.tasks??[]).map(t=>({...t,stageSince:t.stageSince+clockOffset})):[]):demoWork;
-  const count=(stage:Stage)=>work.filter(item=>item.stage===stage).length;
+  const count=(stage:Stage)=>work.filter(item=>item.stage===stage).length+(stage==="Working"&&autoRunning?1:0);
   const active=work.filter(item=>item.stage!=="Done").length;
   const managerNote=selectOfficeTask(work,"manager");
   const shown=work.filter(item=>(view!=="review"||item.stage==="Needs review")&&(filter==="all"||item.to===filter));
@@ -188,7 +200,7 @@ export default function AdminAiOffice({standalone=false}:{standalone?:boolean}={
       <header className="jt-center-head"><div><p>SCULPT PROJECTS / JOBTRACKER</p><h1 id="jt-center-title">Office floor</h1></div></header>
       <section className="jt-office-map" aria-label={live?"Office floor (live)":"Office floor (demo)"}>
           <div className="jt-map-panel">
-          <header><div><h2>Construction AI Office</h2><p>{live?"Estimating is connected for read-only checks. The other desks are not connected yet.":"Choose an agent on the command bridge to see its sample work. Practice mode only."}</p></div><div className="jt-mode-controls"><span className="jt-pill">{live?(liveReady?"Estimating live":"Live unavailable"):"Demo activity"}</span>{!standalone&&<button className="jt-quiet" type="button" disabled={submitting||reviewBusy!==null} onClick={switchMode}>{live?"Practice demo":"Live office"}</button>}</div></header>
+          <header><div><h2>Construction AI Office</h2><p>{live?(intake.data?.enabled&&intake.data.estimating?"Automatic draft estimating and saved-estimate checks. Other desks are not connected yet.":"Estimating is connected for read-only checks. Automatic intake and estimating need configuration."):"Choose an agent on the command bridge to see its sample work. Practice mode only."}</p></div><div className="jt-mode-controls"><span className="jt-pill">{live?(liveReady?"Estimating live":"Live unavailable"):"Demo activity"}</span>{!standalone&&<button className="jt-quiet" type="button" disabled={submitting||reviewBusy!==null} onClick={switchMode}>{live?"Practice demo":"Live office"}</button>}</div></header>
           <div className={bridgeFailed?"jt-map-fallback":"jt-bridge-frame"}>
           <div className={"jt-map"+(bridgeFailed?"":" jt-bridge-map")} data-layout={bridgeFailed?"classic":"bridge"}>
             {!bridgeFailed?<img className="jt-bridge-art" src={bridgeArtwork} alt="" aria-hidden="true" draggable={false} decoding="async" fetchPriority="high" onError={()=>setBridgeFailed(true)}/>:<svg viewBox="0 0 800 450" preserveAspectRatio="none" aria-hidden="true">
@@ -208,11 +220,11 @@ export default function AdminAiOffice({standalone=false}:{standalone?:boolean}={
             {desks.map(d=>{
               const current=selectOfficeTask(work,d.id);
               const tasks=work.filter(item=>item.to===d.id&&item.stage!=="Done");
-              const state=live&&(!liveReady||d.id!=="est")?"Not linked":tasks.some(item=>item.stage==="Working")?"Working":tasks.some(item=>item.stage==="Needs review")?"Review":tasks.length?"Queued":"Idle";
-              return <div className="jt-desk-slot" key={d.id}><button className={"jt-desk jt-desk-"+d.position} aria-describedby={current.task?"jt-task-note-"+d.id:undefined} aria-label={d.name+" "+state+(live?" (live)":" (demo)")} aria-pressed={view==="tracker"&&filter===d.id} title={current.task?current.task.instruction:d.name+": "+state+(live?" (live)":" (demo)")} onClick={()=>openDesk(d.id)}>
+              const state=d.id==="est"&&autoRunning?"Working":live&&(!liveReady||d.id!=="est")?"Not linked":tasks.some(item=>item.stage==="Working")?"Working":tasks.some(item=>item.stage==="Needs review")?"Review":tasks.length?"Queued":"Idle";
+              return <div className="jt-desk-slot" key={d.id}><button className={"jt-desk jt-desk-"+d.position} aria-describedby={current.task||(d.id==="est"&&autoRunning)?"jt-task-note-"+d.id:undefined} aria-label={d.name+" "+state+(live?" (live)":" (demo)")} aria-pressed={view==="tracker"&&filter===d.id} title={current.task?current.task.instruction:d.name+": "+state+(live?" (live)":" (demo)")} onClick={()=>openDesk(d.id)}>
                 {bridgeFailed?<span className="jt-workstation" aria-hidden="true"><i></i><b>{d.short}</b></span>:null}
                 <span className="jt-desk-badge"><strong>{d.name}</strong><span className="jt-desk-short" aria-hidden="true">{d.short}</span><small data-state={state}>{state}</small></span>
-              </button>{current.task&&<TaskCallout key={current.task.id} recipient={d.id} task={current.task} extra={current.extra}/>}</div>;
+              </button>{d.id==="est"&&autoRunning?<AutoCallout detail={autoRunning.detail} startedAt={autoRunning.started_at}/>:current.task&&<TaskCallout key={current.task.id} recipient={d.id} task={current.task} extra={current.extra}/>}</div>;
             })}
           </div>
           </div>

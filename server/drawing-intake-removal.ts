@@ -8,11 +8,11 @@ const blank = JSON.stringify(createUnresolvedDrawingAnalysis());
 
 // This path is only for accidental, unpriced drawing drafts. Jobs with operational,
 // commercial or approved drawing records must go through a separate archival workflow.
-async function lockDraft(tx: Tx, id: string, jobId: string) {
+async function lockDraft(tx: Tx, id: string, jobId: string, allowEmptyAssigned=false) {
   const [d] = await tx`SELECT *, analysis = (${blank}::text)::jsonb AS untouched FROM drawing_intake WHERE id=${id} FOR UPDATE`;
   if (!d || d.job_id !== jobId) throw new DrawingWorkflowError("Drawing draft not found.", 404);
   const [job] = await tx`SELECT * FROM jobs WHERE id=${jobId} FOR UPDATE`;
-  if (!job || job.external_source !== "PDF_DRAWING" || job.status !== "pending" ||
+  if (!job || job.external_source !== "PDF_DRAWING" || (job.status !== "pending" && !(allowEmptyAssigned && job.status === "assigned")) ||
       job.client_id || job.contractor_id || job.upload_id || job.quoted_amount || job.financial_summary || job.budget_ledger ||
       job.external_job_key || job.external_manifest_path || job.phases || job.phase_task_data ||
       d.status !== "REVIEW_REQUIRED" || d.approved_at || d.accepted_at || d.converted_at) {
@@ -22,7 +22,9 @@ async function lockDraft(tx: Tx, id: string, jobId: string) {
       EXISTS(SELECT 1 FROM drawing_working_estimate WHERE drawing_intake_id=${id}) AS priced,
       EXISTS(SELECT 1 FROM budget_quote_version WHERE drawing_intake_id=${id} OR job_id=${jobId}) AS quoted,
       EXISTS(SELECT 1 FROM ai_office_task WHERE drawing_intake_id=${id}) AS tasked`;
-  if (history.priced || history.quoted || history.tasked)
+  const [autoTable]=await tx`SELECT to_regclass('public.automated_takeoff') IS NOT NULL AS present`;
+  const automatic=autoTable.present?(await tx`SELECT 1 FROM automated_takeoff WHERE intake_ref=${id} AND (result IS NOT NULL OR stage='Working') LIMIT 1`).length>0:false;
+  if (history.priced || history.quoted || history.tasked || automatic)
     throw new DrawingWorkflowError("This draft has an estimate, quote or office task. Its history must be retained.", 409);
   return { d, job };
 }
@@ -104,7 +106,7 @@ export async function removeUnusedDrawingDraft(sql: Sql, id: string, jobId: stri
       ORDER BY c.table_name,c.column_name`;
     const lockNames=Array.from(new Set(['jobs','drawing_intake_file','drawing_working_estimate','ai_office_task',...deps.map(x=>String(x.table_name))])).sort();
     await tx.unsafe('LOCK TABLE '+lockNames.map(t=>'public.'+identifier(t)).join(',')+' IN SHARE ROW EXCLUSIVE MODE');
-    const {d}=await lockDraft(tx,id,jobId);
+    const {d}=await lockDraft(tx,id,jobId,true);
     for(const dep of deps) {
       const table=String(dep.table_name),column=String(dep.column_name);
       if(['drawing_intake','project_source_import','job_evidence'].includes(table))continue;

@@ -2,6 +2,7 @@ import { workingEstimateLinkSchema, type WorkingEstimateLink } from "@shared/wor
 import { createHash } from "node:crypto";
 import type { Sql } from "postgres";
 import type { DrawingAnalysis } from "@shared/drawing-workflow";
+import { locationKey } from './drive-intake-core';
 import { removeDrawingSheet, removeUnusedDrawingDraft } from "./drawing-intake-removal";
 import { calculateBudgetQuoteTotals, createUnresolvedDrawingAnalysis, drawingAnalysisSchema, getDrawingApprovalIssues } from "@shared/drawing-workflow";
 
@@ -23,6 +24,7 @@ export interface CreateDrawingDraftInput extends DrawingPdf {
   clientName?: string | null;
   additionalFiles?: DrawingPdf[];
   analysis: DrawingAnalysis;
+  automation?: boolean;
 }
 
 export interface DrawingWorkflowRepository {
@@ -60,7 +62,15 @@ export class PostgresDrawingWorkflowRepository implements DrawingWorkflowReposit
     const dueDate = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
     return this.sql.begin(async (tx) => {
       // Serialize retries for this exact set of PDF bytes and job metadata.
+      await tx`SELECT pg_advisory_xact_lock(hashtextextended(${packHash}, 0))`;
       await tx`SELECT pg_advisory_xact_lock(hashtextextended(${packKey}, 0))`;
+      if(input.automation){
+        const same=await tx`SELECT d.id,d.job_id,d.status,j.location FROM drawing_intake d JOIN jobs j ON j.id=d.job_id WHERE (SELECT array_agg(h.hash ORDER BY h.hash) FROM (SELECT d.source_hash::text AS hash UNION ALL SELECT f.source_hash::text FROM drawing_intake_file f WHERE f.drawing_intake_id=d.id) h)=${tx.array(hashes)}::text[]`;
+        if(same.length===1&&locationKey(same[0].location)===locationKey(input.location))return {...same[0],reused:true,file_count:files.length};
+        if(same.length)throw new DrawingWorkflowError('An existing drawing pack requires job identity review.',409);
+        const occupied=(await tx`SELECT id,location,address FROM jobs`).some(j=>[j.location,j.address].some(x=>locationKey(x)===locationKey(input.location)));
+        if(occupied)throw new DrawingWorkflowError('A job at this location already exists. Review the destination.',409);
+      }
       const [prior] = await tx`
         SELECT id, job_id, status FROM drawing_intake WHERE pack_key = ${packKey}
       `;
@@ -272,11 +282,11 @@ export class PostgresDrawingWorkflowRepository implements DrawingWorkflowReposit
              d.source_hash, d.status, d.analysis, d.approved_by, d.approved_at,
              d.accepted_by, d.accepted_at, d.acceptance_reference, d.converted_at,
              d.created_at, d.updated_at, j.title AS job_title, j.client_name, j.location,
-             (d.status='REVIEW_REQUIRED' AND j.status='pending' AND j.external_source='PDF_DRAWING'
+             (d.status='REVIEW_REQUIRED' AND j.status IN ('pending','assigned') AND j.contractor_id IS NULL AND j.client_id IS NULL AND j.external_source='PDF_DRAWING'
               AND NOT EXISTS (SELECT 1 FROM drawing_working_estimate w WHERE w.drawing_intake_id=d.id)
               AND NOT EXISTS (SELECT 1 FROM budget_quote_version q WHERE q.drawing_intake_id=d.id)
               AND NOT EXISTS (SELECT 1 FROM ai_office_task a WHERE a.drawing_intake_id=d.id)) AS removal_available,
-             (d.analysis=(${JSON.stringify(createUnresolvedDrawingAnalysis())}::text)::jsonb) AS sheet_removal_available
+             (j.status='pending' AND d.analysis=(${JSON.stringify(createUnresolvedDrawingAnalysis())}::text)::jsonb) AS sheet_removal_available
       FROM drawing_intake d JOIN jobs j ON j.id = d.job_id WHERE d.id = ${id}
     `;
     if (!intake) return null;

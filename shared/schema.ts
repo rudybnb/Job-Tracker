@@ -88,6 +88,30 @@ export const jobIntakeRemovalArchive = pgTable("job_intake_removal_archive", {
   removedAt: timestamp("removed_at", { withTimezone: true }).notNull().defaultNow(),
 }, (table) => [index("job_intake_removal_archive_operation_idx").on(table.operationId)]);
 
+// Durable private intake state. Text references deliberately retain a removal
+// tombstone even if an unused draft is removed, so Drive cannot recreate it.
+export const driveIntakeReceipt = pgTable("drive_intake_receipt", {
+  sourceKey: text("source_key").primaryKey(),
+  folderLabel: text("folder_label").notNull(),
+  sourceManifest: text("source_manifest").notNull(),
+  processedManifest: text("processed_manifest"),
+  linkedIntake: text("linked_intake"),
+  stage: text("stage").notNull(),
+  detail: text("detail").notNull(),
+  stableSince: timestamp("stable_since", {withTimezone:true}).notNull().defaultNow(),
+  updatedAt: timestamp("updated_at", {withTimezone:true}).notNull().defaultNow(),
+});
+export const automatedTakeoff = pgTable("automated_takeoff", {
+  intakeRef: text("intake_ref").primaryKey(),
+  inputFingerprint: text("input_fingerprint").notNull(),
+  rateFingerprint: text("rate_fingerprint").notNull(),
+  stage: text("stage").notNull(),
+  detail: text("detail").notNull(),
+  result: jsonb("result"),
+  startedAt: timestamp("started_at", {withTimezone:true}),
+  updatedAt: timestamp("updated_at", {withTimezone:true}).notNull().defaultNow(),
+});
+
 export const clients = pgTable("clients", {
   id: uuid("id").primaryKey().defaultRandom(),
   name: text("name").notNull(),
