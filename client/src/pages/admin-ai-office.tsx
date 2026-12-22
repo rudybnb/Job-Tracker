@@ -64,7 +64,7 @@ export default function AdminAiOffice({standalone=false}:{standalone?:boolean}={
     if(!value||value.length>1000)return;
     setInstruction("");
     post("You",value);
-    if(/^(?:show (?:me )?)?(?:today['’]s (?:report|briefing)|what needs my attention|what(?: is|'s) being worked on)\??[.!]?$/i.test(value)){
+    if(/^(?:show (?:me )?)?(?:today['’]s (?:report|briefing)|what needs my attention|demo task briefing|what(?: is|'s) being worked on)\??[.!]?$/i.test(value)){
       post("Office","Demo briefing: "+count("Needs review")+" need review, "+count("Working")+" working, "+count("Queued")+" queued and "+count("Triage")+" to assign. Open the Work tracker for details. No live data was queried.");
       return;
     }
@@ -74,11 +74,11 @@ export default function AdminAiOffice({standalone=false}:{standalone?:boolean}={
     const id=++seq.current;
     setWork(old=>[...old,{id,to:selected,instruction:value,stage:selected==="manager"?"Triage":"Queued"}]);
     setFocusWork(id);setFilter("all");setView("tracker");
-    post("Office",selected==="manager"?"Demo task #"+id+" is in manager triage. Pick a department in the tracker before starting it.":"Demo task #"+id+" queued for "+deskName(selected)+". Track it in the middle panel. Nothing is running outside this preview.");
+    post("Office",selected==="manager"?"Demo task #"+id+" is in manager triage. Pick a department in the tracker before starting it.":"Demo task #"+id+" queued for "+deskName(selected)+". Track it in the right-hand panel. Nothing is running outside this preview.");
   }
   function advance(item:Work, stage:Stage) {
     setWork(old=>old.map(row=>row.id===item.id?{...row,stage}:row));
-    post("Office","Demo task #"+item.id+" · "+deskName(item.to)+" → "+stage+". "+(stage==="Needs review"?"The item is now in Decisions & reports. No work was actually performed.":stage==="Done"?"Review recorded in this preview only.":""));
+    post("Office","Demo task #"+item.id+" · "+deskName(item.to)+" → "+stage+". "+(stage==="Needs review"?"The item is now in Task reviews (demo). No work was actually performed.":stage==="Done"?"Review recorded in this preview only.":""));
   }
 
   return <main className="jt-office" aria-label="JobTracker AI Office">
@@ -96,13 +96,10 @@ export default function AdminAiOffice({standalone=false}:{standalone?:boolean}={
     </aside>
 
     <section className="jt-centre" aria-labelledby="jt-center-title">
-      <header className="jt-center-head"><div><p>SCULPT PROJECTS / JOBTRACKER</p><h1 id="jt-center-title">{labels[view]}</h1></div></header>
-      {view==="office"&&<>
-        {standalone ? null : <AiOfficeJobs />}
-        <details className="jt-office-map">
-          <summary>Office floor (demo)</summary>
+      <header className="jt-center-head"><div><p>SCULPT PROJECTS / JOBTRACKER</p><h1 id="jt-center-title">Office floor</h1></div></header>
+      <section className="jt-office-map" aria-label="Office floor (demo)">
           <div className="jt-map-panel">
-          <header><div><h2>Construction AI Office</h2><p>Choose a desk to see its work and give it instructions.</p></div><span className="jt-pill">Interactive map</span></header>
+          <header><div><h2>Construction AI Office</h2><p>Choose a desk to see its work. Agent activity is simulated until live agents are connected.</p></div><span className="jt-pill">Demo activity</span></header>
           <div className="jt-map">
             <svg viewBox="0 0 800 450" preserveAspectRatio="none" aria-hidden="true">
               <defs><linearGradient id="floorFill" x2="0" y2="1"><stop stopColor="#24364a"/><stop offset="100%" stopColor="#152436"/></linearGradient><pattern id="floorGrid" width="30" height="27" patternUnits="userSpaceOnUse" patternTransform="skewX(-18)"><path d="M0 27V0H30" fill="none" stroke="#6583a3" strokeOpacity=".20"/></pattern></defs>
@@ -116,13 +113,41 @@ export default function AdminAiOffice({standalone=false}:{standalone?:boolean}={
             <button className="jt-desk jt-manager" onClick={()=>{setTo("manager");input.current?.focus();}}><span className="jt-workstation" aria-hidden="true"><i></i><b>GM</b></span><strong>Office Manager</strong><small>Gives work to desks</small></button>
             {desks.map(d=>{
               const tasks=work.filter(item=>item.to===d.id&&item.stage!=="Done");
-              const state=tasks.some(item=>item.stage==="Needs review")?"Review":tasks.some(item=>item.stage==="Working")?"Working":tasks.length?"Queued":"Idle";
+              const state=tasks.some(item=>item.stage==="Working")?"Working":tasks.some(item=>item.stage==="Needs review")?"Review":tasks.length?"Queued":"Idle";
               return <button key={d.id} className={"jt-desk jt-desk-"+d.position} onClick={()=>openDesk(d.id)}><span className="jt-workstation" aria-hidden="true"><i></i><b>{d.short}</b></span><strong>{d.name}</strong><small data-state={state}>{state}</small></button>;
             })}
           </div>
         </div>
-        </details>
-      </>}
+      </section>
+      <div className="jt-summary" aria-label="Demo task progress">
+        {(["Queued","Working","Needs review","Done"] as Stage[]).map(stage=>
+          <div key={stage}>
+            <small>{stage} (demo)</small><strong>{count(stage)}</strong>
+          </div>
+        )}
+      </div>
+
+    <section className="jt-chat" aria-labelledby="jt-chat-title">
+      <header className="jt-chat-head"><div className="jt-chat-icon" aria-hidden="true">GM</div><div><p>INSTRUCTIONS & UPDATES</p><h2 id="jt-chat-title">Talk to the Office</h2></div></header>
+      <details className="jt-chat-transcript">
+        <summary>Conversation &amp; shortcuts (demo)</summary>
+        <div className="jt-chat-history" ref={history} role="log" aria-label="Office conversation">
+        {chat.map(m=><article className={"jt-bubble "+(m.speaker==="You"?"jt-owner":"")} key={m.id}><small>{m.speaker==="Office"?"Office Manager":m.speaker}</small><p>{m.text}</p></article>)}
+        </div>
+        <div className="jt-quick">{["Demo task briefing","Check the drawing dimensions","Who missed a clock-out?"].map(prompt=><button type="button" key={prompt} onClick={()=>{setTo("manager");setInstruction(prompt);input.current?.focus();}}>{prompt}</button>)}</div>
+      </details>
+      {chat.length>1&&<p className="jt-latest-message" role="status">{chat[chat.length-1].text}</p>}
+      <form className="jt-composer" onSubmit={submit}>
+        <label>Send to<select value={to} onChange={e=>setTo(e.target.value as Recipient)}><option value="manager">Office Manager</option>{desks.map(d=><option key={d.id} value={d.id}>{d.name}</option>)}</select></label>
+        <label className="jt-composer-input">Instruction<textarea ref={input} rows={2} value={instruction} maxLength={1000} onChange={e=>setInstruction(e.target.value)} placeholder="Ask for an update or give the office a task…" /></label>
+        <div className="jt-send"><small>Demo only · nothing leaves this tab</small><button type="submit" disabled={!instruction.trim()}>Send</button></div>
+      </form>
+    </section>
+    </section>
+
+    <section className="jt-right" aria-labelledby="jt-right-title">
+      <header className="jt-center-head"><div><p>{view==="office"?"LIVE JOB RECORDS":"OFFICE WORKSPACE · DEMO"}</p><h2 id="jt-right-title">{labels[view]}</h2></div></header>
+      {view==="office"&&(standalone?<p className="jt-office-note">Drawing jobs are available in the signed-in JobTracker.</p>:<AiOfficeJobs />)}
       {(view==="tracker"||view==="review")&&<section className="jt-list-panel" aria-label={labels[view]}>
         <div className="jt-list-heading"><div><h2>{view==="review"?"Decisions waiting for you":"Track instructions"}</h2><p>{view==="review"?"Review a sample result here. No approval updates an operational record.":"Follow the owner and status of each sample task."}</p></div>
           <label>Department<select value={filter} onChange={e=>setFilter(e.target.value as Recipient|"all")}><option value="all">All departments</option><option value="manager">Office Manager</option>{desks.map(d=><option key={d.id} value={d.id}>{d.name}</option>)}</select></label>
@@ -146,19 +171,6 @@ export default function AdminAiOffice({standalone=false}:{standalone?:boolean}={
       {view==="checks"&&<section className="jt-list-panel" aria-label="Proposed schedules"><div className="jt-list-heading"><div><h2>Planned checks</h2><p>No live scheduler is connected. Last run and next run will appear once checks are connected.</p></div></div>
         {desks.map(d=><article key={d.id} className="jt-task"><div className="jt-task-meta"><small>{d.source}</small><b>{paused[d.id]?"Paused (demo)":"Proposed"}</b></div><h3>{d.name}</h3><p>{d.cadence} · No runs yet</p><button className="jt-quiet" aria-label={(paused[d.id]?"Resume ":"Pause ")+d.name+" sample check"} onClick={()=>setPaused(old=>({...old,[d.id]:!old[d.id]}))}>{paused[d.id]?"Resume demo":"Pause demo"}</button></article>)}
       </section>}
-    </section>
-
-    <section className="jt-chat" aria-labelledby="jt-chat-title">
-      <header className="jt-chat-head"><div className="jt-chat-icon" aria-hidden="true">GM</div><div><p>INSTRUCTIONS & UPDATES</p><h2 id="jt-chat-title">Talk to the Office</h2></div></header>
-      <div className="jt-chat-history" ref={history} role="log" aria-label="Office conversation">
-        {chat.map(m=><article className={"jt-bubble "+(m.speaker==="You"?"jt-owner":"")} key={m.id}><small>{m.speaker==="Office"?"Office Manager":m.speaker}</small><p>{m.text}</p></article>)}
-      </div>
-      <form className="jt-composer" onSubmit={submit}>
-        <label>Send to<select value={to} onChange={e=>setTo(e.target.value as Recipient)}><option value="manager">Office Manager</option>{desks.map(d=><option key={d.id} value={d.id}>{d.name}</option>)}</select></label>
-        <label className="jt-composer-input">Instruction<textarea ref={input} rows={3} value={instruction} maxLength={1000} onChange={e=>setInstruction(e.target.value)} placeholder="Ask for an update or give the office a task…" /></label>
-        <div className="jt-quick">{["What needs my attention?","Check the drawing dimensions","Who missed a clock-out?"].map(prompt=><button type="button" key={prompt} onClick={()=>{setTo("manager");setInstruction(prompt);input.current?.focus();}}>{prompt}</button>)}</div>
-        <div className="jt-send"><small>Demo only · nothing leaves this tab</small><button type="submit" disabled={!instruction.trim()}>Send</button></div>
-      </form>
     </section>
   </main>;
 }
