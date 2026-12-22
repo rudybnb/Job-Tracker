@@ -1,16 +1,17 @@
 import type {Sql} from 'postgres';
 import {z} from 'zod';
+import {gunzipSync} from 'node:zlib';
 import express,{type RequestHandler} from 'express';
 import { requireAdmin } from './integration-review-route';
 import { PostgresDrawingWorkflowRepository } from './drawing-workflow-repository';
 import { PostgresJobEvidence, MAX_EVIDENCE_BYTES } from './job-evidence';
 import { createUnresolvedDrawingAnalysis } from '../shared/drawing-workflow';
-import { classifyFiles, destination, locationKey, costTakeoff, rateBookSchema, sha, type JobCandidate, type RateBook } from './drive-intake-core';
+import { classifyFiles, destination, locationKey, costTakeoff, recoverMeasuredTakeoff, rateBookSchema, sha, type JobCandidate, type RateBook } from './drive-intake-core';
 import { PrivateDriveSource, ModelTakeoff, readTitles, type DriveBatch } from './drive-intake-provider';
 
-export interface IntakeConfig {folderId?:string;credentials?:string;apiKey?:string;model?:string;audioModel?:string;rateBook?:string;pilotJson?:string;enabled:boolean}
+export interface IntakeConfig {folderId?:string;credentials?:string;apiKey?:string;model?:string;audioModel?:string;rateBook?:string;pilotJson?:string;quantityPlanB64?:string;enabled:boolean}
 export function intakeConfig(env:NodeJS.ProcessEnv):IntakeConfig{
-  return {folderId:env.SCULPT_DRIVE_FOLDER_ID,credentials:env.SCULPT_DRIVE_SERVICE_ACCOUNT_JSON,apiKey:env.OPENAI_API_KEY,model:env.SCULPT_ESTIMATE_MODEL,audioModel:env.SCULPT_TRANSCRIPTION_MODEL,rateBook:env.SCULPT_ESTIMATE_RATE_BOOK_JSON,pilotJson:env.SCULPT_ESTIMATE_PILOT_JSON,enabled:env.SCULPT_AUTOMATED_INTAKE==='true'};
+  return {folderId:env.SCULPT_DRIVE_FOLDER_ID,credentials:env.SCULPT_DRIVE_SERVICE_ACCOUNT_JSON,apiKey:env.OPENAI_API_KEY,model:env.SCULPT_ESTIMATE_MODEL,audioModel:env.SCULPT_TRANSCRIPTION_MODEL,rateBook:env.SCULPT_ESTIMATE_RATE_BOOK_JSON,pilotJson:env.SCULPT_ESTIMATE_PILOT_JSON,quantityPlanB64:env.SCULPT_APPROVED_QUANTITY_PLAN_B64,enabled:env.SCULPT_AUTOMATED_INTAKE==='true'};
 }
 const pilotSchema=z.object({
   intakeId:z.string().uuid(),sourceKey:z.string().regex(/^[A-Za-z0-9_-]{5,200}$/),
@@ -18,6 +19,18 @@ const pilotSchema=z.object({
   retry:z.object({priorStartedAt:z.string().datetime(),priorUpdatedAt:z.string().datetime()}).strict().optional()
 }).strict();
 type ApprovedPilot=z.infer<typeof pilotSchema>;
+// One explicitly approved, exact, no-API recalculation of an existing pilot.
+// A revision of scope or source files requires a new review, never an auto retry.
+const offlinePlanSchema=z.object({intakeId:z.string().uuid(),inputFingerprint:z.string().regex(/^[a-f0-9]{64}$/),priorResultHash:z.string().regex(/^[a-f0-9]{64}$/),sourceCount:z.number().int().min(1).max(100),calibrationEvidence:z.string().min(20).max(1200),measurements:z.unknown()}).strict();
+type OfflinePlan=z.infer<typeof offlinePlanSchema>;
+export function parseOfflineQuantityPlan(raw:string|undefined):OfflinePlan|undefined{
+ if(!raw||raw.length>150000)return undefined;
+ try{
+  const decoded=gunzipSync(Buffer.from(raw,'base64'),{maxOutputLength:600000});
+  const p=offlinePlanSchema.safeParse(JSON.parse(decoded.toString('utf8')));
+  return p.success?p.data:undefined;
+ }catch{return undefined;}
+}
 export function parseApprovedPilot(raw:string|undefined):ApprovedPilot|undefined {
   if(!raw)return undefined;
   try{const p=pilotSchema.safeParse(JSON.parse(raw));return p.success?p.data:undefined;}catch{return undefined;}
@@ -30,12 +43,13 @@ type Estimator=Pick<ModelTakeoff,'extract'>;
 export class IntakeWorker{
   private drawing:PostgresDrawingWorkflowRepository;
   private evidence:PostgresJobEvidence;
-  private source?:Source;private estimator?:Estimator;private pilot?:ApprovedPilot;private rates:RateBook=[];private configuredError=false;
+  private source?:Source;private estimator?:Estimator;private pilot?:ApprovedPilot;private offlinePlan?:OfflinePlan;private rates:RateBook=[];private configuredError=false;
   constructor(private sql:Sql,private config:IntakeConfig,override?:{source?:Source;estimator?:Estimator;rates?:RateBook}){
     this.drawing=new PostgresDrawingWorkflowRepository(sql);this.evidence=new PostgresJobEvidence(sql);
     try{
       this.source=override?.source??(config.folderId&&config.credentials?new PrivateDriveSource(config.folderId,config.credentials):undefined);
       this.pilot=parseApprovedPilot(config.pilotJson);
+      this.offlinePlan=parseOfflineQuantityPlan(config.quantityPlanB64);
       this.estimator=this.pilot&&this.source?(override?.estimator??(config.apiKey&&config.model&&config.audioModel?new ModelTakeoff(config.apiKey,config.model,config.audioModel):undefined)):undefined;
       this.rates=override?.rates??rateBookSchema.parse(config.rateBook?JSON.parse(config.rateBook):[]);
     }catch{this.configuredError=true;}
@@ -49,7 +63,7 @@ export class IntakeWorker{
       select a.intake_ref,a.stage,a.detail,a.started_at,a.updated_at,
       case when a.result ? 'takeoff' and a.intake_ref=${this.pilot?.intakeId??''} and exists(select 1 from drive_intake_receipt r where r.source_key=${this.pilot?.sourceKey??''} and r.linked_intake=a.intake_ref and r.stage='Imported' and r.source_manifest=${this.pilot?.manifest??''} and r.processed_manifest=r.source_manifest) and a.rate_fingerprint=${this.rateFingerprint()} and a.input_fingerprint=(select encode(sha256(convert_to(coalesce(string_agg(z.hash,':' order by z.hash COLLATE "C"),''),'UTF8')),'hex') from (
         select 'd:'||d.source_hash::text as hash union all select 'd:'||f.source_hash::text from drawing_intake_file f where f.drawing_intake_id=d.id union all select 'e:'||e.kind||':'||e.source_hash::text||':'||encode(sha256(convert_to(e.context,'UTF8')),'hex') from job_evidence e where e.job_id=d.job_id
-      ) z) then a.result-'_priorAttempt' else null end as result
+      ) z) then a.result-'_priorAttempt'-'_previousQuantityResult'-'_quantityRevision' else null end as result
       from automated_takeoff a join drawing_intake d on d.id::text=a.intake_ref order by a.updated_at desc limit 100`};
   }
   private async candidates():Promise<JobCandidate[]>{
@@ -135,6 +149,39 @@ export class IntakeWorker{
   private eligibleSnapshot(snap:Awaited<ReturnType<IntakeWorker['snapshot']>>,pilot:ApprovedPilot){
     return !!snap&&snap.row.intake_id===pilot.intakeId&&snap.fingerprint===pilot.inputFingerprint&&snap.row.status==='REVIEW_REQUIRED'&&!snap.row.existing_estimate&&!snap.row.quote;
   }
+  async applyOfflineQuantityPlan(successfulScan:DriveBatch[]=[]){
+    const plan=this.offlinePlan,pilot=this.pilot,source=this.source;
+    if(!plan||!pilot||!source||plan.intakeId!==pilot.intakeId||plan.inputFingerprint!==pilot.inputFingerprint||!await this.approvedReceipt(pilot,successfulScan))return;
+    const id=pilot.intakeId;
+    const [previous]=await this.sql`select intake_ref from automated_takeoff where intake_ref=${id}
+      and stage='Needs review' and input_fingerprint=${pilot.inputFingerprint} and result ? 'takeoff'
+      and not (result ? '_quantityRevision') and encode(sha256(convert_to(result::text,'UTF8')),'hex')=${plan.priorResultHash}`;
+    if(!previous)return;
+    const snap=await this.snapshot(id);
+    if(!snap||!this.eligibleSnapshot(snap,pilot)||snap.draws.length+snap.evidence.length!==plan.sourceCount)return;
+    // Source bytes were previously fingerprinted and approved. Recheck all
+    // retained bytes and current receipt before applying any reviewed geometry.
+    for(const f of snap.draws){const bytes=(await this.drawing.getFile(id,Number(f.position)))?.buffer;if(!bytes||sha(bytes)!==f.source_hash)return;}
+    for(const f of snap.evidence){const file=await this.evidence.download(snap.row.job_id,f.id);if(sha(file.buffer)!==f.source_hash)return;}
+    const takeoff=recoverMeasuredTakeoff(plan.measurements,plan.sourceCount,{verifiedCalibration:true});
+    if(!takeoff.lines.length||!takeoff.quantityPlan?.assemblies.length)return;
+    const priced=costTakeoff(takeoff,[],'offline-'+plan.priorResultHash.slice(0,24),new Date());
+    if(!await this.approvedReceipt(pilot,await source.batches())||!this.eligibleSnapshot(await this.snapshot(id),pilot))return;
+    // Existing pilot and first-attempt history remain preserved, never deleted.
+    // Exact previous-result hash ensures replay/stale plan cannot overwrite a newer review.
+    await this.sql`update automated_takeoff a set detail=${'Offline quantity recalculation: '+priced.rows.length+' material/labour/plant workload rows prepared; no price or additional API call. Review measured scope and productivity.'},
+      result=jsonb_build_object('_previousQuantityResult',a.result,'_quantityRevision',${plan.priorResultHash}::text) || ${JSON.stringify({takeoff,...priced})}::jsonb,
+      updated_at=now(),rate_fingerprint=${this.rateFingerprint()}
+      where a.intake_ref=${id} and a.input_fingerprint=${pilot.inputFingerprint} and a.stage='Needs review'
+        and a.result ? 'takeoff' and not (a.result ? '_quantityRevision')
+        and encode(sha256(convert_to(a.result::text,'UTF8')),'hex')=${plan.priorResultHash}
+        and exists(select 1 from drive_intake_receipt r where r.source_key=${pilot.sourceKey} and r.linked_intake=a.intake_ref and r.stage='Imported' and r.source_manifest=${pilot.manifest} and r.processed_manifest=r.source_manifest)
+        and exists(select 1 from drawing_intake d where d.id::text=a.intake_ref and d.status='REVIEW_REQUIRED'
+          and a.input_fingerprint=(select encode(sha256(convert_to(coalesce(string_agg(z.hash,':' order by z.hash COLLATE "C"),''),'UTF8')),'hex') from (
+           select 'd:'||d.source_hash::text as hash union all select 'd:'||f.source_hash::text from drawing_intake_file f where f.drawing_intake_id=d.id union all select 'e:'||e.kind||':'||e.source_hash::text||':'||encode(sha256(convert_to(e.context,'UTF8')),'hex') from job_evidence e where e.job_id=d.job_id) z)
+          and not exists(select 1 from drawing_working_estimate w where w.drawing_intake_id=d.id)
+          and not exists(select 1 from budget_quote_version q where q.drawing_intake_id=d.id))`;
+  }
   async estimateOne(successfulScan:DriveBatch[]=[]){
     const pilot=this.pilot,source=this.source,estimator=this.estimator;
     if(!pilot||!source||!estimator||!await this.approvedReceipt(pilot,successfulScan))return;
@@ -203,7 +250,7 @@ export class IntakeWorker{
       try{
         // Do not display an interrupted model call as an indefinitely running agent.
         await this.sql`update automated_takeoff set stage='Needs review',detail='Previous automatic analysis was interrupted; no price published.',updated_at=now() where stage='Working' and started_at<now()-interval '15 minutes'`;
-        if(this.source){try{const batches=await this.source.batches();let scanSucceeded=true;for(const batch of batches){try{await this.processBatch(batch);}catch{scanSucceeded=false;console.warn('Drive intake batch needs review.');}}if(scanSucceeded)await this.estimateOne(batches);}catch{console.warn('Drive intake scan unavailable.');}}
+        if(this.source){try{const batches=await this.source.batches();let scanSucceeded=true;for(const batch of batches){try{await this.processBatch(batch);}catch{scanSucceeded=false;console.warn('Drive intake batch needs review.');}}if(scanSucceeded){if(this.config.quantityPlanB64){await this.applyOfflineQuantityPlan(batches);}else await this.estimateOne(batches);}}catch{console.warn('Drive intake scan unavailable.');}}
       }finally{await reserved`select pg_advisory_unlock(617521894)`;}
     }finally{reserved.release();}
   }
