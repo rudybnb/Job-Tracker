@@ -40,6 +40,8 @@ const storage: multer.StorageEngine = {
 const pdfUpload = multer({ storage, limits: { fileSize: MAX_PDF_BYTES, files: MAX_DRAWING_PDFS, fields: 3, fieldSize: 4096 } })
   .array("drawingFile", MAX_DRAWING_PDFS);
 
+const reportUpload = multer({ storage, limits: { fileSize: MAX_PDF_BYTES, files: 1, fields: 0 } }).single("reportFile");
+
 function actorName(request: express.Request): string {
   const session = request.session as any;
   return String(session?.adminName || session?.username || session?.user?.username || session?.userId || "admin").trim();
@@ -124,6 +126,31 @@ export function createDrawingWorkflowRouter(repository: DrawingWorkflowRepositor
       if (!result) return response.status(404).json({ error: "Drawing review not found." });
       response.json(result);
     } catch (error) { sendError(response, error); }
+  });
+
+  router.post("/api/drawing-intakes/:id/working-estimate/:revision/report", (request, response) => {
+    response.setHeader("Cache-Control", "private, no-store");
+    // Do not permit cross-origin browser uploads, even with an admin session.
+    if (request.get("Sec-Fetch-Site") !== "same-origin" || request.get("Origin") !== `${request.protocol}://${request.get("Host")}`) {
+      return response.status(403).json({ error: "Attach the report from your signed-in JobTracker office." });
+    }
+    if (!z.string().uuid().safeParse(request.params.id).success ||
+        !/^[A-Za-z0-9._-]{1,64}$/.test(request.params.revision)) {
+      return response.status(404).json({ error: "Working estimate report not found." });
+    }
+    reportUpload(request, response, async error => {
+      try {
+        if (error) throw error;
+        if (!request.file || !repository.attachReportForCurrentRevision) {
+          throw new DrawingWorkflowError("Choose the PDF for this working estimate.");
+        }
+        const file = request.file;
+        const decoded = Buffer.from(file.originalname, "latin1").toString("utf8");
+        const filename = decoded.includes("�") ? file.originalname : decoded;
+        const result = await repository.attachReportForCurrentRevision(request.params.id, request.params.revision, filename, file.buffer);
+        response.status(result.action === "attached" ? 201 : 200).json(result);
+      } catch (error) { sendError(response, error); }
+    });
   });
 
   router.get("/api/drawing-intakes/:id/working-estimate/:revision/report", async (request, response) => {

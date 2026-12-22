@@ -74,6 +74,12 @@ class MemoryDrawingRepository implements DrawingWorkflowRepository {
   async list() { return []; }
   async get() { return null; }
   async getFile() { return null; }
+  attached: Array<{id: string; revision: string; filename: string; bytes: Buffer}> = [];
+  async attachReportForCurrentRevision(id: string, revision: string, filename: string, bytes: Buffer) {
+    if (revision !== "example-v1" || bytes.subarray(0, 5).toString() !== "%PDF-") throw new (await import("../server/drawing-workflow-repository.ts")).DrawingWorkflowError("Invalid or stale report", 409);
+    this.attached.push({id, revision, filename, bytes});
+    return { action: "attached", sha256: "test" };
+  }
   async getWorkingEstimateReport(id: string, revision: string) {
     return id === "985ae36f-730a-4839-93c0-03451d7a37db" && revision === "example-v1"
       ? { filename: "Private estimate.pdf", buffer: Buffer.from("%PDF-1.4\nTest report") } : null;
@@ -297,5 +303,25 @@ test("working estimate PDF is private, revision-specific and downloaded without 
     assert.equal(await response.text(), "%PDF-1.4\nTest report");
     assert.equal((await fetch(base + url.replace("example-v1", "old-revision"))).status, 404);
     assert.equal((await fetch(base + url.replace("985ae36f-730a-4839-93c0-03451d7a37db", "invalid"))).status, 404);
+  });
+});
+
+
+test("private report upload requires administrator and same-origin browser, binds exact revision and passes exact bytes", async () => {
+  const url = "/api/drawing-intakes/985ae36f-730a-4839-93c0-03451d7a37db/working-estimate/example-v1/report";
+  const bytes = "%PDF-1.4\nExact test report";
+  const form = () => { const data = new FormData(); data.append("reportFile", new Blob([bytes], {type: "application/pdf"}), "Private estimate.pdf"); return data; };
+  await withServer(false, async (base, repo) => {
+    assert.equal((await fetch(base + url, {method: "POST", headers: {Origin: base, "Sec-Fetch-Site": "same-origin"}, body: form()})).status, 401);
+    assert.equal(repo.attached.length, 0);
+  });
+  await withServer(true, async (base, repo) => {
+    assert.equal((await fetch(base + url, {method: "POST", headers: {Origin: "https://foreign.example", "Sec-Fetch-Site": "cross-site"}, body: form()})).status, 403);
+    assert.equal((await fetch(base + url.replace("example-v1","old"), {method: "POST", headers: {Origin: base, "Sec-Fetch-Site": "same-origin"}, body: form()})).status, 409);
+    const response = await fetch(base + url, {method: "POST", headers: {Origin: base, "Sec-Fetch-Site": "same-origin"}, body: form()});
+    assert.equal(response.status, 201);
+    assert.equal(repo.attached.length, 1);
+    assert.equal(repo.attached[0].bytes.toString(), bytes);
+    assert.equal(repo.attached[0].filename, "Private estimate.pdf");
   });
 });

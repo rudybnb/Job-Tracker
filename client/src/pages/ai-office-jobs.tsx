@@ -1,3 +1,4 @@
+import { useState, type FormEvent } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { drawingTypes, drawingStatuses, phases } from "../../../shared/working-estimate";
 import { officeJobStatus, pounds, type OfficeIntake } from "../../../shared/ai-office-summary";
@@ -19,6 +20,35 @@ const drawingKeys = Object.keys(drawingTypes) as Array<keyof typeof drawingTypes
 const phaseKeys = Object.keys(phases) as Array<keyof typeof phases>;
 const formatPence = (pence: number) => pounds.format(pence / 100);
 const moneyOrMissing = (amount: number | null) => amount === null ? "Not recorded" : pounds.format(amount);
+
+function AttachPrivateReport({ id, revision, onAttached }: { id: string; revision: string; onAttached: () => void }) {
+  const [busy, setBusy] = useState(false);
+  const [message, setMessage] = useState("");
+  async function attach(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const form = new FormData(event.currentTarget);
+    setBusy(true);
+    setMessage("");
+    try {
+      const response = await fetch(`/api/drawing-intakes/${encodeURIComponent(id)}/working-estimate/${encodeURIComponent(revision)}/report`, {
+        method: "POST", credentials: "same-origin", body: form,
+      });
+      if (!response.ok) {
+        const result = await response.json().catch(() => ({}));
+        throw new Error(result.error || "Could not attach this report.");
+      }
+      setMessage("Private PDF attached.");
+      onAttached();
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : "Could not attach this report.");
+    } finally { setBusy(false); }
+  }
+  return <form onSubmit={attach} className="jt-office-note">
+    <label>Attach the PDF for this estimate <input type="file" name="reportFile" accept="application/pdf,.pdf" required disabled={busy}/></label>
+    <button type="submit" className="jt-quiet" disabled={busy}>{busy ? "Attaching…" : "Attach private PDF"}</button>
+    {message && <p role="status">{message}</p>}
+  </form>;
+}
 
 export default function AiOfficeJobs() {
   const jobs = useQuery({
@@ -77,7 +107,7 @@ export default function AiOfficeJobs() {
               </dl></>}
               {row.working_estimate_report_available === true
                 ? <p><a href={`/api/drawing-intakes/${encodeURIComponent(row.id)}/working-estimate/${encodeURIComponent(estimate.revision)}/report`} download>Download the private estimate and buying schedule (PDF)</a></p>
-                : <p>{estimate.sourceTitle} · PDF not attached in JobTracker yet.</p>}
+                : <><p>{estimate.sourceTitle} · PDF not attached in JobTracker yet.</p><AttachPrivateReport key={estimate.revision} id={row.id} revision={estimate.revision} onAttached={() => { void jobs.refetch(); }}/></>}
             </> : <p>No phase estimate is linked to the current drawing pack.</p>}
             <p><a href={view.reviewLink}>Open saved drawing review</a></p>
           </details>

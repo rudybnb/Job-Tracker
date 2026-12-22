@@ -29,6 +29,7 @@ export interface DrawingWorkflowRepository {
   list(): Promise<unknown[]>;
   listOffice?(): Promise<unknown[]>;
   get(id: string): Promise<any | null>;
+  attachReportForCurrentRevision?(id: string, revision: string, filename: string, pdf: Buffer): Promise<{ action: string; sha256: string }>;
   getWorkingEstimateReport?(id: string, revision: string): Promise<{ filename: string; buffer: Buffer } | null>;
   getFile(id: string, position?: number): Promise<{ filename: string; mimeType: string; buffer: Buffer } | null>;
   updateAnalysis(id: string, analysis: DrawingAnalysis): Promise<unknown>;
@@ -203,6 +204,16 @@ export class PostgresDrawingWorkflowRepository implements DrawingWorkflowReposit
       throw new DrawingWorkflowError("The stored report could not be verified.", 409);
     }
     return { filename: row.filename, buffer };
+  }
+
+  async attachReportForCurrentRevision(id: string, revision: string, filename: string, pdf: Buffer) {
+    const [row] = await this.sql`
+      SELECT revision, file_hashes, estimate FROM drawing_working_estimate
+      WHERE drawing_intake_id = ${id} ORDER BY id DESC LIMIT 1
+    `;
+    if (!row || row.revision !== revision) throw new DrawingWorkflowError("The selected working estimate is no longer current.", 409);
+    // The normal attachment function revalidates the complete immutable snapshot and current PDF pack under the intake lock.
+    return this.attachWorkingEstimateReport({ intakeId: id, fileHashes: row.file_hashes, estimate: row.estimate }, filename, pdf, true);
   }
 
   // The PDF is bound to an exact current estimate revision, not just a job name.
