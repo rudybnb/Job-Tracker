@@ -8,7 +8,7 @@ const blank = JSON.stringify(createUnresolvedDrawingAnalysis());
 
 // This path is only for accidental, unpriced drawing drafts. Jobs with operational,
 // commercial or approved drawing records must go through a separate archival workflow.
-async function lockDraft(tx: Tx, id: string, jobId: string, allowEmptyAssigned=false) {
+async function lockDraft(tx: Tx, id: string, jobId: string, allowEmptyAssigned=false, archiveTakeoffHash?:string) {
   const [d] = await tx`SELECT *, analysis = (${blank}::text)::jsonb AS untouched FROM drawing_intake WHERE id=${id} FOR UPDATE`;
   if (!d || d.job_id !== jobId) throw new DrawingWorkflowError("Drawing draft not found.", 404);
   const [job] = await tx`SELECT * FROM jobs WHERE id=${jobId} FOR UPDATE`;
@@ -23,8 +23,10 @@ async function lockDraft(tx: Tx, id: string, jobId: string, allowEmptyAssigned=f
       EXISTS(SELECT 1 FROM budget_quote_version WHERE drawing_intake_id=${id} OR job_id=${jobId}) AS quoted,
       EXISTS(SELECT 1 FROM ai_office_task WHERE drawing_intake_id=${id}) AS tasked`;
   const [autoTable]=await tx`SELECT to_regclass('public.automated_takeoff') IS NOT NULL AS present`;
-  const automatic=autoTable.present?(await tx`SELECT 1 FROM automated_takeoff WHERE intake_ref=${id} AND (result IS NOT NULL OR stage='Working') LIMIT 1`).length>0:false;
-  if (history.priced || history.quoted || history.tasked || automatic)
+  const [automatic]=autoTable.present?await tx`SELECT stage, result IS NOT NULL AS has_result, encode(sha256(convert_to(result::text,'UTF8')),'hex') AS result_hash FROM automated_takeoff WHERE intake_ref=${id} FOR UPDATE`:[];
+  const archivedTest=!!archiveTakeoffHash&&automatic?.stage==='Needs review'&&automatic.result_hash===archiveTakeoffHash;
+  if(archiveTakeoffHash&&!archivedTest)throw new DrawingWorkflowError("Approved test result changed. Nothing removed.",409);
+  if (history.priced || history.quoted || history.tasked || (automatic && (automatic.has_result||automatic.stage==='Working') && !archivedTest))
     throw new DrawingWorkflowError("This draft has an estimate, quote or office task. Its history must be retained.", 409);
   return { d, job };
 }
@@ -93,7 +95,7 @@ export async function removeDrawingSheet(sql: Sql, id: string, jobId: string, po
   });
 }
 
-export async function removeUnusedDrawingDraft(sql: Sql, id: string, jobId: string, actor: string) {
+export async function removeUnusedDrawingDraft(sql: Sql, id: string, jobId: string, actor: string, archiveTakeoffHash?:string) {
   return sql.begin(async tx => {
     // Legacy tables sometimes have a job_id without a foreign key. Discover and
     // lock all direct dependency tables briefly so a check-in/assignment cannot
@@ -106,7 +108,7 @@ export async function removeUnusedDrawingDraft(sql: Sql, id: string, jobId: stri
       ORDER BY c.table_name,c.column_name`;
     const lockNames=Array.from(new Set(['jobs','drawing_intake_file','drawing_working_estimate','ai_office_task',...deps.map(x=>String(x.table_name))])).sort();
     await tx.unsafe('LOCK TABLE '+lockNames.map(t=>'public.'+identifier(t)).join(',')+' IN SHARE ROW EXCLUSIVE MODE');
-    const {d}=await lockDraft(tx,id,jobId,true);
+    const {d}=await lockDraft(tx,id,jobId,true,archiveTakeoffHash);
     for(const dep of deps) {
       const table=String(dep.table_name),column=String(dep.column_name);
       if(['drawing_intake','project_source_import','job_evidence'].includes(table))continue;
@@ -124,6 +126,13 @@ export async function removeUnusedDrawingDraft(sql: Sql, id: string, jobId: stri
       SELECT ${op},${jobId},${actor},'jobs',to_jsonb(j) FROM jobs j WHERE id=${jobId}`;
     await tx`INSERT INTO job_intake_removal_archive(operation_id,job_id,actor,entity_kind,snapshot)
       SELECT ${op},${jobId},${actor},'job_evidence',to_jsonb(e) FROM job_evidence e WHERE job_id=${jobId}`;
+    if(archiveTakeoffHash){
+      // Retain the durable attempt ledger as-is, and store the exact result in
+      // the private recovery archive. Keep the source receipt to prevent replay.
+      await tx`INSERT INTO job_intake_removal_archive(operation_id,job_id,actor,entity_kind,snapshot)
+        SELECT ${op},${jobId},${actor},'automated_takeoff',to_jsonb(a) FROM automated_takeoff a WHERE intake_ref=${id}`;
+      await tx`UPDATE drive_intake_receipt SET stage='Archived',detail='Approved test archived; original Drive files and estimation history retained.',updated_at=now() WHERE linked_intake=${id} AND processed_manifest=source_manifest`;
+    }
     await tx`DELETE FROM job_evidence WHERE job_id=${jobId}`;
     await tx`DELETE FROM drawing_intake_file WHERE drawing_intake_id=${id}`;
     await tx`DELETE FROM drawing_intake WHERE id=${id} AND job_id=${jobId}`;

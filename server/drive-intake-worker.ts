@@ -1,6 +1,7 @@
 import type {Sql} from 'postgres';
 import {z} from 'zod';
 import {gunzipSync} from 'node:zlib';
+import { removeUnusedDrawingDraft } from './drawing-intake-removal';
 import express,{type RequestHandler} from 'express';
 import { requireAdmin } from './integration-review-route';
 import { PostgresDrawingWorkflowRepository } from './drawing-workflow-repository';
@@ -9,9 +10,9 @@ import { createUnresolvedDrawingAnalysis } from '../shared/drawing-workflow';
 import { classifyFiles, destination, locationKey, costTakeoff, recoverMeasuredTakeoff, rateBookSchema, sha, type JobCandidate, type RateBook } from './drive-intake-core';
 import { PrivateDriveSource, ModelTakeoff, readTitles, type DriveBatch } from './drive-intake-provider';
 
-export interface IntakeConfig {folderId?:string;credentials?:string;apiKey?:string;model?:string;audioModel?:string;rateBook?:string;pilotJson?:string;quantityPlanB64?:string;enabled:boolean}
+export interface IntakeConfig {folderId?:string;credentials?:string;apiKey?:string;model?:string;audioModel?:string;rateBook?:string;pilotJson?:string;quantityPlanB64?:string;archiveTestJson?:string;enabled:boolean}
 export function intakeConfig(env:NodeJS.ProcessEnv):IntakeConfig{
-  return {folderId:env.SCULPT_DRIVE_FOLDER_ID,credentials:env.SCULPT_DRIVE_SERVICE_ACCOUNT_JSON,apiKey:env.OPENAI_API_KEY,model:env.SCULPT_ESTIMATE_MODEL,audioModel:env.SCULPT_TRANSCRIPTION_MODEL,rateBook:env.SCULPT_ESTIMATE_RATE_BOOK_JSON,pilotJson:env.SCULPT_ESTIMATE_PILOT_JSON,quantityPlanB64:env.SCULPT_APPROVED_QUANTITY_PLAN_B64,enabled:env.SCULPT_AUTOMATED_INTAKE==='true'};
+  return {folderId:env.SCULPT_DRIVE_FOLDER_ID,credentials:env.SCULPT_DRIVE_SERVICE_ACCOUNT_JSON,apiKey:env.OPENAI_API_KEY,model:env.SCULPT_ESTIMATE_MODEL,audioModel:env.SCULPT_TRANSCRIPTION_MODEL,rateBook:env.SCULPT_ESTIMATE_RATE_BOOK_JSON,pilotJson:env.SCULPT_ESTIMATE_PILOT_JSON,quantityPlanB64:env.SCULPT_APPROVED_QUANTITY_PLAN_B64,archiveTestJson:env.SCULPT_ARCHIVE_TEST_JSON,enabled:env.SCULPT_AUTOMATED_INTAKE==='true'};
 }
 const pilotSchema=z.object({
   intakeId:z.string().uuid(),sourceKey:z.string().regex(/^[A-Za-z0-9_-]{5,200}$/),
@@ -19,6 +20,10 @@ const pilotSchema=z.object({
   retry:z.object({priorStartedAt:z.string().datetime(),priorUpdatedAt:z.string().datetime()}).strict().optional()
 }).strict();
 type ApprovedPilot=z.infer<typeof pilotSchema>;
+const archiveTestSchema=z.object({intakeId:z.string().uuid(),jobId:z.string().uuid(),resultHash:z.string().regex(/^[a-f0-9]{64}$/)}).strict();
+export function parseApprovedTestArchive(raw:string|undefined){
+  try{const result=archiveTestSchema.safeParse(JSON.parse(raw??'null'));return result.success?result.data:undefined;}catch{return undefined;}
+}
 // One explicitly approved, exact, no-API recalculation of an existing pilot.
 // A revision of scope or source files requires a new review, never an auto retry.
 const offlinePlanSchema=z.object({intakeId:z.string().uuid(),inputFingerprint:z.string().regex(/^[a-f0-9]{64}$/),priorResultHash:z.string().regex(/^[a-f0-9]{64}$/),sourceCount:z.number().int().min(1).max(100),calibrationEvidence:z.string().min(20).max(1200),measurements:z.unknown()}).strict();
@@ -248,6 +253,12 @@ export class IntakeWorker{
       const [r]=await reserved`select pg_try_advisory_lock(617521894) as locked`;
       if(!r?.locked)return;
       try{
+        const archive=parseApprovedTestArchive(this.config.archiveTestJson);
+        if(archive){
+          // Exact owner-approved test only. Durable claim is never reset.
+          const [candidate]=await this.sql`select id::text,job_id from drawing_intake where id::text=${archive.intakeId} and job_id=${archive.jobId}`;
+          if(candidate)await removeUnusedDrawingDraft(this.sql,archive.intakeId,archive.jobId,'Owner-approved test archive',archive.resultHash);
+        }
         // Do not display an interrupted model call as an indefinitely running agent.
         await this.sql`update automated_takeoff set stage='Needs review',detail='Previous automatic analysis was interrupted; no price published.',updated_at=now() where stage='Working' and started_at<now()-interval '15 minutes'`;
         if(this.source){try{const batches=await this.source.batches();let scanSucceeded=true;for(const batch of batches){try{await this.processBatch(batch);}catch{scanSucceeded=false;console.warn('Drive intake batch needs review.');}}if(scanSucceeded){if(this.config.quantityPlanB64){await this.applyOfflineQuantityPlan(batches);}else await this.estimateOne(batches);}}catch{console.warn('Drive intake scan unavailable.');}}
