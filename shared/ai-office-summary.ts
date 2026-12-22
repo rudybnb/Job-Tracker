@@ -10,6 +10,7 @@ export type OfficeIntake = {
   current_build_cost: number | null;
   working_estimate?: unknown;
   estimate_needs_recheck?: boolean;
+  working_estimate_report_available?: boolean;
 };
 
 export const pounds = new Intl.NumberFormat("en-GB", { style: "currency", currency: "GBP" });

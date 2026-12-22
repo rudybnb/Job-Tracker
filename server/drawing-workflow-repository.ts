@@ -29,6 +29,7 @@ export interface DrawingWorkflowRepository {
   list(): Promise<unknown[]>;
   listOffice?(): Promise<unknown[]>;
   get(id: string): Promise<any | null>;
+  getWorkingEstimateReport?(id: string, revision: string): Promise<{ filename: string; buffer: Buffer } | null>;
   getFile(id: string, position?: number): Promise<{ filename: string; mimeType: string; buffer: Buffer } | null>;
   updateAnalysis(id: string, analysis: DrawingAnalysis): Promise<unknown>;
   approve(id: string, approvedBy: string): Promise<unknown>;
@@ -136,7 +137,8 @@ export class PostgresDrawingWorkflowRepository implements DrawingWorkflowReposit
             UNION ALL
             SELECT f.source_hash::text FROM drawing_intake_file f WHERE f.drawing_intake_id = d.id
           ) h
-        ) THEN w.estimate END AS working_estimate
+        ) THEN w.estimate END AS working_estimate,
+        EXISTS (SELECT 1 FROM drawing_working_estimate_report r WHERE r.working_estimate_id = w.id) AS report_available
       FROM drawing_working_estimate w
       JOIN drawing_intake d ON d.id = w.drawing_intake_id
       ORDER BY w.drawing_intake_id, w.id DESC
@@ -145,6 +147,7 @@ export class PostgresDrawingWorkflowRepository implements DrawingWorkflowReposit
     return jobs.map(job => {
       const snapshot = byId.get(job.id);
       return { ...job, working_estimate: snapshot?.working_estimate ?? null,
+        working_estimate_report_available: !!snapshot?.working_estimate && snapshot.report_available === true,
         estimate_needs_recheck: !!snapshot && snapshot.working_estimate === null };
     });
   }
@@ -174,6 +177,76 @@ export class PostgresDrawingWorkflowRepository implements DrawingWorkflowReposit
       await tx`INSERT INTO drawing_working_estimate (drawing_intake_id, revision, file_hashes, estimate)
         VALUES (${intakeId}, ${estimate.revision}, ${tx.array(expected)}::text[], (${JSON.stringify(estimate)}::text)::jsonb)`;
       return { action: "linked", revision: estimate.revision };
+    });
+  }
+
+  async getWorkingEstimateReport(id: string, revision: string) {
+    const [row] = await this.sql`
+      SELECT r.filename, r.pdf, r.sha256
+      FROM drawing_working_estimate w
+      JOIN drawing_intake d ON d.id = w.drawing_intake_id
+      JOIN drawing_working_estimate_report r ON r.working_estimate_id = w.id
+      WHERE d.id = ${id} AND w.revision = ${revision}
+        AND w.id = (SELECT max(id) FROM drawing_working_estimate WHERE drawing_intake_id = d.id)
+        AND w.file_hashes = (
+          SELECT array_agg(h.hash ORDER BY h.hash) FROM (
+            SELECT d.source_hash::text AS hash
+            UNION ALL
+            SELECT f.source_hash::text FROM drawing_intake_file f WHERE f.drawing_intake_id = d.id
+          ) h
+        )
+    `;
+    if (!row) return null;
+    const buffer = Buffer.from(row.pdf);
+    if (createHash("sha256").update(buffer).digest("hex") !== row.sha256 ||
+      buffer.subarray(0, 5).toString("ascii") !== "%PDF-") {
+      throw new DrawingWorkflowError("The stored report could not be verified.", 409);
+    }
+    return { filename: row.filename, buffer };
+  }
+
+  // The PDF is bound to an exact current estimate revision, not just a job name.
+  async attachWorkingEstimateReport(input: WorkingEstimateLink, filename: string, pdf: Buffer, apply: boolean) {
+    const { intakeId, estimate, fileHashes } = workingEstimateLinkSchema.parse(input);
+    if (filename.length > 240 || filename.includes("/") || filename.includes("\\") || /[\x00-\x1f\x7f]/.test(filename) || !/\.pdf$/i.test(filename) || pdf.length < 5 ||
+        pdf.length > 15 * 1024 * 1024 || pdf.subarray(0, 5).toString("ascii") !== "%PDF-") {
+      throw new DrawingWorkflowError("Expected a valid PDF report up to 15 MB.");
+    }
+    const sha256 = createHash("sha256").update(pdf).digest("hex");
+    const expected = [...fileHashes].sort();
+    return this.sql.begin(async tx => {
+      if (!apply) await tx`SET TRANSACTION READ ONLY`;
+      const [intake] = apply
+        ? await tx`SELECT id FROM drawing_intake WHERE id = ${intakeId} FOR UPDATE`
+        : await tx`SELECT id FROM drawing_intake WHERE id = ${intakeId}`;
+      if (!intake) throw new DrawingWorkflowError("Drawing intake not found.", 404);
+      const [row] = await tx`
+        SELECT w.id, r.sha256, r.filename, (
+          w.revision = ${estimate.revision}
+          AND w.file_hashes = ${tx.array(expected)}::text[]
+          AND w.estimate = (${JSON.stringify(estimate)}::text)::jsonb
+          AND w.file_hashes = (
+            SELECT array_agg(h.hash ORDER BY h.hash) FROM (
+              SELECT d.source_hash::text AS hash
+              UNION ALL
+              SELECT f.source_hash::text FROM drawing_intake_file f WHERE f.drawing_intake_id = d.id
+            ) h
+          )
+        ) AS matches
+        FROM drawing_working_estimate w
+        JOIN drawing_intake d ON d.id = w.drawing_intake_id
+        LEFT JOIN drawing_working_estimate_report r ON r.working_estimate_id = w.id
+        WHERE d.id = ${intakeId}
+        ORDER BY w.id DESC LIMIT 1
+      `;
+      if (!row?.matches) throw new DrawingWorkflowError("The report does not match the current working estimate.", 409);
+      if (row.sha256 && (row.sha256 !== sha256 || row.filename !== filename)) {
+        throw new DrawingWorkflowError("A different report is already linked to this estimate revision.", 409);
+      }
+      if (!apply || row.sha256) return { action: row.sha256 ? "already-attached" : "ready-to-attach", sha256 };
+      await tx`INSERT INTO drawing_working_estimate_report (working_estimate_id, filename, sha256, pdf)
+        VALUES (${row.id}, ${filename}, ${sha256}, ${pdf})`;
+      return { action: "attached", sha256 };
     });
   }
 

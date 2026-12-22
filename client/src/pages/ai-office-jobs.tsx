@@ -75,7 +75,9 @@ export default function AiOfficeJobs() {
               {!!estimate.options.length && <><h4>Options (not in base total)</h4><dl className="jt-office-phases">
                 {estimate.options.map((option, i) => <div key={i}><dt>{option.label}</dt><dd>{formatPence(option.total)} {option.includesIllustrativeVat ? "incl. illustrative VAT" : "ex VAT"}</dd></div>)}
               </dl></>}
-              {estimate.sourceLibraryId ? <p><a href={`https://chatgpt.com/library?file_id=${encodeURIComponent(estimate.sourceLibraryId)}&account_id=personal`} target="_blank" rel="noreferrer">Open the private estimate and buying schedule</a></p> : <p>{estimate.sourceTitle}</p>}
+              {row.working_estimate_report_available === true
+                ? <p><a href={`/api/drawing-intakes/${encodeURIComponent(row.id)}/working-estimate/${encodeURIComponent(estimate.revision)}/report`} download>Download the private estimate and buying schedule (PDF)</a></p>
+                : <p>{estimate.sourceTitle} · PDF not attached in JobTracker yet.</p>}
             </> : <p>No phase estimate is linked to the current drawing pack.</p>}
             <p><a href={view.reviewLink}>Open saved drawing review</a></p>
           </details>

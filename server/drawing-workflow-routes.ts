@@ -126,6 +126,23 @@ export function createDrawingWorkflowRouter(repository: DrawingWorkflowRepositor
     } catch (error) { sendError(response, error); }
   });
 
+  router.get("/api/drawing-intakes/:id/working-estimate/:revision/report", async (request, response) => {
+    response.setHeader("Cache-Control", "private, no-store");
+    try {
+      if (!z.string().uuid().safeParse(request.params.id).success ||
+        !/^[A-Za-z0-9._-]{1,64}$/.test(request.params.revision)) {
+        return response.status(404).json({ error: "Working estimate report not found." });
+      }
+      const result = await repository.getWorkingEstimateReport?.(request.params.id, request.params.revision);
+      if (!result) return response.status(404).json({ error: "Current working estimate report not found." });
+      response.setHeader("Content-Type", "application/pdf");
+      response.setHeader("X-Content-Type-Options", "nosniff");
+      response.attachment(result.filename);
+      response.setHeader("Content-Type", "application/pdf");
+      response.send(result.buffer);
+    } catch (error) { sendError(response, error); }
+  });
+
   router.get("/api/drawing-intakes/:id/file/:position?", async (request, response) => {
     try {
       const position = request.params.position ?? "1";

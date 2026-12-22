@@ -74,6 +74,10 @@ class MemoryDrawingRepository implements DrawingWorkflowRepository {
   async list() { return []; }
   async get() { return null; }
   async getFile() { return null; }
+  async getWorkingEstimateReport(id: string, revision: string) {
+    return id === "985ae36f-730a-4839-93c0-03451d7a37db" && revision === "example-v1"
+      ? { filename: "Private estimate.pdf", buffer: Buffer.from("%PDF-1.4\nTest report") } : null;
+  }
   async updateAnalysis() { return {}; }
   async approve() { return {}; }
   async acceptAndConvert(id: string, by: string) { this.accepted.push({ id, by }); return { status: "CONVERTED", contractorsAllocated: 0, messagesSent: 0, paymentsTriggered: 0 }; }
@@ -274,4 +278,24 @@ test("draft pack binds JSON as text for the Drizzle-shared PostgreSQL client", a
   assert.equal((result as { file_count: number }).file_count, 2);
   assert.deepEqual(parsed[1], analysis);
   assert.equal((parsed[0] as { fileCount: number }).fileCount, 2);
+});
+
+
+test("working estimate PDF is private, revision-specific and downloaded without redirect", async () => {
+  const url = "/api/drawing-intakes/985ae36f-730a-4839-93c0-03451d7a37db/working-estimate/example-v1/report";
+  await withServer(false, async base => {
+    const response = await fetch(base + url, { redirect: "manual" });
+    assert.equal(response.status, 401);
+  });
+  await withServer(true, async base => {
+    const response = await fetch(base + url, { redirect: "manual" });
+    assert.equal(response.status, 200);
+    assert.equal(response.headers.get("content-type"), "application/pdf");
+    assert.equal(response.headers.get("x-content-type-options"), "nosniff");
+    assert.equal(response.headers.get("cache-control"), "private, no-store");
+    assert.match(response.headers.get("content-disposition") ?? "", /attachment/);
+    assert.equal(await response.text(), "%PDF-1.4\nTest report");
+    assert.equal((await fetch(base + url.replace("example-v1", "old-revision"))).status, 404);
+    assert.equal((await fetch(base + url.replace("985ae36f-730a-4839-93c0-03451d7a37db", "invalid"))).status, 404);
+  });
 });
