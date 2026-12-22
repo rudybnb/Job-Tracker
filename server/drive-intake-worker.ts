@@ -10,9 +10,9 @@ import { createUnresolvedDrawingAnalysis } from '../shared/drawing-workflow';
 import { classifyFiles, destination, locationKey, costTakeoff, recoverMeasuredTakeoff, rateBookSchema, sha, type JobCandidate, type RateBook } from './drive-intake-core';
 import { PrivateDriveSource, ModelTakeoff, readTitles, type DriveBatch } from './drive-intake-provider';
 
-export interface IntakeConfig {folderId?:string;credentials?:string;apiKey?:string;model?:string;audioModel?:string;rateBook?:string;pilotJson?:string;quantityPlanB64?:string;archiveTestJson?:string;enabled:boolean}
+export interface IntakeConfig {folderId?:string;credentials?:string;apiKey?:string;model?:string;audioModel?:string;rateBook?:string;pilotJson?:string;quantityPlanB64?:string;archiveTestJson?:string;identityJson?:string;enabled:boolean}
 export function intakeConfig(env:NodeJS.ProcessEnv):IntakeConfig{
-  return {folderId:env.SCULPT_DRIVE_FOLDER_ID,credentials:env.SCULPT_DRIVE_SERVICE_ACCOUNT_JSON,apiKey:env.OPENAI_API_KEY,model:env.SCULPT_ESTIMATE_MODEL,audioModel:env.SCULPT_TRANSCRIPTION_MODEL,rateBook:env.SCULPT_ESTIMATE_RATE_BOOK_JSON,pilotJson:env.SCULPT_ESTIMATE_PILOT_JSON,quantityPlanB64:env.SCULPT_APPROVED_QUANTITY_PLAN_B64,archiveTestJson:env.SCULPT_ARCHIVE_TEST_JSON,enabled:env.SCULPT_AUTOMATED_INTAKE==='true'};
+  return {folderId:env.SCULPT_DRIVE_FOLDER_ID,credentials:env.SCULPT_DRIVE_SERVICE_ACCOUNT_JSON,apiKey:env.OPENAI_API_KEY,model:env.SCULPT_ESTIMATE_MODEL,audioModel:env.SCULPT_TRANSCRIPTION_MODEL,rateBook:env.SCULPT_ESTIMATE_RATE_BOOK_JSON,pilotJson:env.SCULPT_ESTIMATE_PILOT_JSON,quantityPlanB64:env.SCULPT_APPROVED_QUANTITY_PLAN_B64,archiveTestJson:env.SCULPT_ARCHIVE_TEST_JSON,identityJson:env.SCULPT_APPROVED_INTAKE_IDENTITY_JSON,enabled:env.SCULPT_AUTOMATED_INTAKE==='true'};
 }
 const pilotSchema=z.object({
   intakeId:z.string().uuid(),sourceKey:z.string().regex(/^[A-Za-z0-9_-]{5,200}$/),
@@ -23,6 +23,11 @@ type ApprovedPilot=z.infer<typeof pilotSchema>;
 const archiveTestSchema=z.object({intakeId:z.string().uuid(),jobId:z.string().uuid(),resultHash:z.string().regex(/^[a-f0-9]{64}$/)}).strict();
 export function parseApprovedTestArchive(raw:string|undefined){
   try{const result=archiveTestSchema.safeParse(JSON.parse(raw??'null'));return result.success?result.data:undefined;}catch{return undefined;}
+}
+const ambiguityDetail='Drawing title blocks do not identify one unambiguous project and site. Keep all files in Drive.';
+const identitySchema=z.object({sourceKey:z.string().regex(/^[A-Za-z0-9_-]{5,200}$/),manifest:z.string().regex(/^[a-f0-9]{64}$/),drawingHashes:z.array(z.string().regex(/^[a-f0-9]{64}$/)).min(1).max(10),projectTitle:z.string().trim().min(1).max(200),location:z.string().trim().min(5).max(300)}).strict();
+export function parseApprovedIdentity(raw:string|undefined){
+  try{const result=identitySchema.safeParse(JSON.parse(raw??'null'));return result.success?result.data:undefined;}catch{return undefined;}
 }
 // One explicitly approved, exact, no-API recalculation of an existing pilot.
 // A revision of scope or source files requires a new review, never an auto retry.
@@ -87,7 +92,9 @@ export class IntakeWorker{
     if(!receipt||receipt.source_manifest!==manifest){
       await this.sql`insert into drive_intake_receipt(source_key,folder_label,source_manifest,stage,detail) values(${batch.key},${batch.name},${manifest},'Detected','Waiting for a stable file batch') on conflict(source_key) do update set folder_label=excluded.folder_label,source_manifest=excluded.source_manifest,stage=excluded.stage,detail=excluded.detail,stable_since=now(),updated_at=now()`;return;
     }
-    if(receipt.processed_manifest===manifest||Date.now()-new Date(receipt.stable_since).getTime()<30000)return;
+    const identity=parseApprovedIdentity(this.config.identityJson);
+    const resolving=!!identity&&identity.sourceKey===batch.key&&identity.manifest===manifest&&!receipt.linked_intake&&receipt.stage==='Needs review'&&receipt.detail===ambiguityDetail;
+    if((receipt.processed_manifest===manifest&&!resolving)||Date.now()-new Date(receipt.stable_since).getTime()<30000)return;
     const candidates=await this.candidates();
     if(receipt.linked_intake&&!candidates.some(c=>c.intakeId===receipt.linked_intake)){
       await this.setReceipt(batch,'Needs review','The linked draft was removed. It will not be recreated automatically.',manifest,undefined,true);return;
@@ -107,9 +114,19 @@ export class IntakeWorker{
     const hashes=group.drawings.map(f=>sha(f.bytes));
     let job=destination(hashes,null,candidates);
     if(job.kind!=='existing'){
-      const titles=await readTitles(group.drawings.map(f=>({filename:f.name,buffer:f.bytes})));
+      let titles=await readTitles(group.drawings.map(f=>({filename:f.name,buffer:f.bytes})));
+      if(resolving&&identity){
+        // Explicit, source-verified site/title resolution, bound to the entire
+        // exact previously rejected pack. Never infer a client name or override
+        // a different site/changed pack. No permission for an unrelated job.
+        if(JSON.stringify([...hashes].sort())!==JSON.stringify([...identity.drawingHashes].sort())||group.evidence.length||unavailable.length||group.blocked.length){
+          await this.setReceipt(batch,'Needs review','Approved identity does not match exact drawing-only pack.',manifest,undefined,true);return;
+        }
+        const evidence=group.drawings.map(f=>({file:f.name,page:1}));
+        titles={projectTitle:[{value:identity.projectTitle,evidence}],location:[{value:identity.location,evidence}],clientName:[]};
+      }
       if(titles.location.length!==1||titles.projectTitle.length!==1||titles.clientName.length>1){
-        await this.setReceipt(batch,'Needs review','Drawing title blocks do not identify one unambiguous project and site. Keep all files in Drive.',manifest,undefined,true);return;
+        await this.setReceipt(batch,'Needs review',ambiguityDetail,manifest,undefined,true);return;
       }
       const location=titles.location[0].value;
       job=destination(hashes,location,candidates);
