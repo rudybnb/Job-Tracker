@@ -27,12 +27,16 @@ Set secret environment values through the hosting dashboard:
   (64-character hash of the retained PDFs and evidence, including context).
   Do not set alongside a model key until the owner approves processing and cost.
   Each pilot is a single attempt, durably claimed before a provider call;
-  failed or interrupted attempts require a separately authorized retry design.
+  an explicitly approved retry may add retry: {priorStartedAt, priorUpdatedAt}
+  with exact UTC timestamps of the failed, empty-result attempt. The atomic
+  retry claim archives that complete attempt within the private database result;
+  it cannot run a second time, against a different pack, or replace a successful
+  take-off. Archive-only results never appear as current draft data.
 
 If either connection is missing, its capability remains visibly disconnected.
 This module never hands a private service credential to the browser. AI calls
 send the selected job files to the configured OpenAI API and are bounded by a
-30 MB total input budget and a 16,000-output-token cap; model audio requests are
+30 MB original input budget and a 16,000-output-token cap; locally preprocessed PDF text and page images have separate bounds before any provider call. Model audio requests are
 also bounded by supported file size. API billing is separate from the hosting
 and ChatGPT plans. Verify provider access, billing, and document handling before
 enabling. Source file content is treated as untrusted data. No client quotes,

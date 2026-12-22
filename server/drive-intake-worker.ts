@@ -14,7 +14,8 @@ export function intakeConfig(env:NodeJS.ProcessEnv):IntakeConfig{
 }
 const pilotSchema=z.object({
   intakeId:z.string().uuid(),sourceKey:z.string().regex(/^[A-Za-z0-9_-]{5,200}$/),
-  manifest:z.string().regex(/^[a-f0-9]{64}$/),inputFingerprint:z.string().regex(/^[a-f0-9]{64}$/)
+  manifest:z.string().regex(/^[a-f0-9]{64}$/),inputFingerprint:z.string().regex(/^[a-f0-9]{64}$/),
+  retry:z.object({priorStartedAt:z.string().datetime(),priorUpdatedAt:z.string().datetime()}).strict().optional()
 }).strict();
 type ApprovedPilot=z.infer<typeof pilotSchema>;
 export function parseApprovedPilot(raw:string|undefined):ApprovedPilot|undefined {
@@ -46,9 +47,9 @@ export class IntakeWorker{
     if(!await this.ready())return {...configured,folders:[],tasks:[]};
     return {...configured,folders:await this.sql`select folder_label,linked_intake,stage,detail,updated_at from drive_intake_receipt order by updated_at desc limit 50`,tasks:await this.sql`
       select a.intake_ref,a.stage,a.detail,a.started_at,a.updated_at,
-      case when a.intake_ref=${this.pilot?.intakeId??''} and exists(select 1 from drive_intake_receipt r where r.source_key=${this.pilot?.sourceKey??''} and r.linked_intake=a.intake_ref and r.stage='Imported' and r.source_manifest=${this.pilot?.manifest??''} and r.processed_manifest=r.source_manifest) and a.rate_fingerprint=${this.rateFingerprint()} and a.input_fingerprint=(select encode(sha256(convert_to(coalesce(string_agg(z.hash,':' order by z.hash COLLATE "C"),''),'UTF8')),'hex') from (
+      case when a.result ? 'takeoff' and a.intake_ref=${this.pilot?.intakeId??''} and exists(select 1 from drive_intake_receipt r where r.source_key=${this.pilot?.sourceKey??''} and r.linked_intake=a.intake_ref and r.stage='Imported' and r.source_manifest=${this.pilot?.manifest??''} and r.processed_manifest=r.source_manifest) and a.rate_fingerprint=${this.rateFingerprint()} and a.input_fingerprint=(select encode(sha256(convert_to(coalesce(string_agg(z.hash,':' order by z.hash COLLATE "C"),''),'UTF8')),'hex') from (
         select 'd:'||d.source_hash::text as hash union all select 'd:'||f.source_hash::text from drawing_intake_file f where f.drawing_intake_id=d.id union all select 'e:'||e.kind||':'||e.source_hash::text||':'||encode(sha256(convert_to(e.context,'UTF8')),'hex') from job_evidence e where e.job_id=d.job_id
-      ) z) then a.result else null end as result
+      ) z) then a.result-'_priorAttempt' else null end as result
       from automated_takeoff a join drawing_intake d on d.id::text=a.intake_ref order by a.updated_at desc limit 100`};
   }
   private async candidates():Promise<JobCandidate[]>{
@@ -138,10 +139,13 @@ export class IntakeWorker{
     const pilot=this.pilot,source=this.source,estimator=this.estimator;
     if(!pilot||!source||!estimator||!await this.approvedReceipt(pilot,successfulScan))return;
     const id=pilot.intakeId,rateHash=this.rateFingerprint();
-    // Never select another queued draft. Any previous attempt consumes this exact
-    // pilot authorization, including interruptions and provider failures.
-    const [previous]=await this.sql`select intake_ref from automated_takeoff where intake_ref=${id}`;
-    if(previous)return;
+    // Never select another queued draft. Only a separately approved retry of
+    // this exact failed attempt may proceed; an archived attempt consumes it.
+    const [previous]=await this.sql`select intake_ref,stage,
+      (started_at=${pilot.retry?.priorStartedAt??null}::timestamptz and updated_at=${pilot.retry?.priorUpdatedAt??null}::timestamptz
+      and input_fingerprint=${pilot.inputFingerprint} and stage='Needs review' and (result is null or result='null'::jsonb)) as retry_eligible
+      from automated_takeoff where intake_ref=${id}`;
+    if(pilot.retry?!previous?.retry_eligible:!!previous)return;
     const snap=await this.snapshot(id);
     if(!snap||!this.eligibleSnapshot(snap,pilot))return;
     const docs:Parameters<Estimator['extract']>[0]=[];
@@ -155,10 +159,21 @@ export class IntakeWorker{
       if(!this.eligibleSnapshot(before,pilot))return;
     }catch{return;}
     // Atomic, durable single-attempt claim before any paid provider call.
-    const [claim]=await this.sql`insert into automated_takeoff(intake_ref,input_fingerprint,rate_fingerprint,stage,detail,started_at) values(${id},${snap.fingerprint},${rateHash},'Working','Reading retained drawings and client instructions',now())
-      on conflict(intake_ref) do nothing returning intake_ref`;
+    const [claim]=pilot.retry
+      ? await this.sql`update automated_takeoff a set stage='Working',detail='Preparing approved retry: reading retained drawings and instructions',
+          result=jsonb_build_object('_priorAttempt',to_jsonb(a)),rate_fingerprint=${rateHash},started_at=now(),updated_at=now()
+          where a.intake_ref=${id} and a.input_fingerprint=${snap.fingerprint} and a.stage='Needs review'
+            and a.started_at=${pilot.retry.priorStartedAt}::timestamptz and a.updated_at=${pilot.retry.priorUpdatedAt}::timestamptz
+            and (a.result is null or a.result='null'::jsonb)
+          returning intake_ref,started_at::text as attempt_start`
+      : await this.sql`insert into automated_takeoff(intake_ref,input_fingerprint,rate_fingerprint,stage,detail,started_at) values(${id},${snap.fingerprint},${rateHash},'Working','Reading retained drawings and client instructions',now())
+          on conflict(intake_ref) do nothing returning intake_ref,started_at::text as attempt_start`;
     if(!claim)return;
-    const update=async(stage:string,detail:string,result:unknown=null)=>this.sql`update automated_takeoff set stage=${stage},detail=${detail},result=${JSON.stringify(result)}::jsonb,updated_at=now() where intake_ref=${id} and input_fingerprint=${snap.fingerprint}`;
+    // Preserve exact first-attempt record across progress, failure and success.
+    // Guard writes by the exact claimed timestamp to prevent stale worker writes.
+    const update=async(stage:string,detail:string,result:unknown=null)=>this.sql`update automated_takeoff set stage=${stage},detail=${detail},
+      result=case when result ? '_priorAttempt' then jsonb_build_object('_priorAttempt',result->'_priorAttempt') || coalesce(nullif(${JSON.stringify(result)}::jsonb,'null'::jsonb),'{}'::jsonb)
+        else ${JSON.stringify(result)}::jsonb end,updated_at=now() where intake_ref=${id} and input_fingerprint=${snap.fingerprint} and started_at=${claim.attempt_start}::timestamptz`;
     try{
       if(!await this.approvedReceipt(pilot,await source.batches())||!this.eligibleSnapshot(await this.snapshot(id),pilot)){
         await update('Needs review','Approved job inputs or Drive receipt changed; no provider call was made.');return;
@@ -168,7 +183,15 @@ export class IntakeWorker{
       const priced=costTakeoff(takeoff,this.rates,'auto-'+sha(snap.fingerprint+rateHash).slice(0,24),new Date());
       if(!await this.approvedReceipt(pilot,await source.batches())||!this.eligibleSnapshot(await this.snapshot(id),pilot)){await update('Needs review','Job input or Drive receipt changed during estimation; result not current.');return;}
       await update('Needs review',`Take-off prepared; ${priced.unpriced} resource lines need review or current matching rates. Whole-job price withheld pending scope and rate review.`,{takeoff,...priced});
-    }catch{await update('Needs review','Automatic reading or pricing did not complete. No price was published; review before authorizing another attempt.');}
+    }catch(error){
+      // Record only bounded diagnostic categories, never provider payloads, client
+      // information, credentials, error bodies, or raw source documents.
+      const raw=error instanceof Error?error.message:'';
+      const diagnostic=['ESTIMATOR_PDF_PAGE_LIMIT','ESTIMATOR_PREFLIGHT_BUDGET','ESTIMATOR_RESULT_JSON','ESTIMATOR_RESULT_SHAPE','Estimator did not complete.'].includes(raw)?raw:'ESTIMATOR_PROCESSING_ERROR';
+      const status=typeof (error as {status?:unknown})?.status==='number'?(error as {status:number}).status:null;
+      console.warn('Automatic estimator stopped:',diagnostic,status===null?'':('HTTP '+status));
+      await update('Needs review','Automatic reading or pricing did not complete ('+diagnostic+(status===null?'':', HTTP '+status)+'). No price was published; review before authorizing another attempt.');
+    }
   }
   async tick(){
     if(!this.config.enabled||this.configuredError||!await this.ready())return;

@@ -81,3 +81,33 @@ test('option and client-supplied items never inflate the partial base price',()=
  assert.equal(price.rows[6].totalPence,null);
  assert.equal(price.estimate,null);
 });
+
+test('valid quantities survive malformed sibling lines and missing drawing checks',async()=>{
+ const {recoverTakeoff}=await import('../server/drive-intake-core');
+ const result=recoverTakeoff({...base,drawingChecks:{...base.drawingChecks,proposed:{status:'checked',evidence:'Source 1'}},lines:[
+ {...base.lines[0],calculation:'Detailed calculation '.repeat(25)},
+ {...base.lines[0],evidence:'No ordinal here'},
+ {...base.lines[0],quantity:-1},
+ {...base.lines[0],evidence:'Source 1 and Source 99'},
+ ]},5);
+ assert.equal(result.lines.length,1);
+ assert.equal(result.drawingChecks.proposed.status,'pending');
+ assert.match(result.openItems.join(' '),/3 model resource lines omitted/);
+ assert.equal(costTakeoff(result,book,'test',date).estimate,null);
+});
+
+test('unrecoverable model output is rejected; no quantities invented',async()=>{
+ const {recoverTakeoff}=await import('../server/drive-intake-core');
+ assert.throws(()=>recoverTakeoff({wrong:'shape'},5),/ESTIMATOR_RESULT_SHAPE/);
+ const result=recoverTakeoff({lines:[{...base.lines[0],quantity:0}]},5);
+ assert.equal(result.lines.length,0);
+ assert.equal(result.drawingChecks.structural.status,'pending');
+ assert.equal(costTakeoff(result,[],'test',date).estimate,null);
+});
+
+test('retry authorization must name the exact failed-attempt timestamps',()=>{
+ const pilot={intakeId:'f7d3a39a-346e-4d3f-9706-f83de77d1a20',sourceKey:'pilot-folder',manifest:'a'.repeat(64),inputFingerprint:'b'.repeat(64)};
+ const retry={priorStartedAt:'2026-12-22T18:57:15.989197Z',priorUpdatedAt:'2026-12-22T18:59:27.902466Z'};
+ assert.deepEqual(parseApprovedPilot(JSON.stringify({...pilot,retry})),{...pilot,retry});
+ for(const invalid of [{},{priorStartedAt:retry.priorStartedAt},{...retry,priorUpdatedAt:'yesterday'},{...retry,extra:true}])assert.equal(parseApprovedPilot(JSON.stringify({...pilot,retry:invalid})),undefined);
+});
