@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import "./admin-ai-office.css";
 import AiOfficeJobs from "./ai-office-jobs";
+import bridgeArtwork from "./assets/ai-office-bridge.webp";
 
 const desks = [
   {id:"est", name:"Estimating", short:"EST", position:"est", cadence:"When drawings arrive", source:"Drawing pack"},
@@ -35,6 +36,7 @@ function suggest(text:string): Recipient {
 
 export default function AdminAiOffice({standalone=false}:{standalone?:boolean}={}) {
   const [view,setView]=useState<View>("office");
+  const [bridgeFailed,setBridgeFailed]=useState(false);
   const [to,setTo]=useState<Recipient>("manager");
   const [filter,setFilter]=useState<Recipient|"all">("all");
   const [instruction,setInstruction]=useState("");
@@ -99,9 +101,10 @@ export default function AdminAiOffice({standalone=false}:{standalone?:boolean}={
       <header className="jt-center-head"><div><p>SCULPT PROJECTS / JOBTRACKER</p><h1 id="jt-center-title">Office floor</h1></div></header>
       <section className="jt-office-map" aria-label="Office floor (demo)">
           <div className="jt-map-panel">
-          <header><div><h2>Construction AI Office</h2><p>Choose a desk to see its work. Agent activity is simulated until live agents are connected.</p></div><span className="jt-pill">Demo activity</span></header>
-          <div className="jt-map">
-            <svg viewBox="0 0 800 450" preserveAspectRatio="none" aria-hidden="true">
+          <header><div><h2>Construction AI Office</h2><p>Choose an agent on the command bridge to see their work. Activity is simulated until live agents are connected.</p></div><span className="jt-pill">Demo activity</span></header>
+          <div className={bridgeFailed?"jt-map-fallback":"jt-bridge-frame"}>
+          <div className={"jt-map"+(bridgeFailed?"":" jt-bridge-map")} data-layout={bridgeFailed?"classic":"bridge"}>
+            {!bridgeFailed?<img className="jt-bridge-art" src={bridgeArtwork} alt="" aria-hidden="true" draggable={false} decoding="async" fetchPriority="high" onError={()=>setBridgeFailed(true)}/>:<svg viewBox="0 0 800 450" preserveAspectRatio="none" aria-hidden="true">
               <defs><linearGradient id="floorFill" x2="0" y2="1"><stop stopColor="#24364a"/><stop offset="100%" stopColor="#152436"/></linearGradient><pattern id="floorGrid" width="30" height="27" patternUnits="userSpaceOnUse" patternTransform="skewX(-18)"><path d="M0 27V0H30" fill="none" stroke="#6583a3" strokeOpacity=".20"/></pattern></defs>
               <path d="M129 96 398 24 677 99 670 147 399 80 134 143Z" fill="#202f44" stroke="#44617e"/>
               <path d="M60 360 130 140 400 76 674 140 744 360 400 434Z" fill="url(#floorFill)" stroke="#536b87"/>
@@ -109,13 +112,20 @@ export default function AdminAiOffice({standalone=false}:{standalone?:boolean}={
               <path d="M60 360 400 434 744 360V376L400 448 60 377Z" fill="#0b1321" stroke="#435971"/>
               <path d="M307 54 398 29 491 54 491 85 398 61 307 85Z" fill="#1a4561" stroke="#5f91ae"/>
               <path d="M327 67 398 48 471 67" fill="none" stroke="#9ac7d9" strokeWidth="2"/>
-            </svg>
-            <button className="jt-desk jt-manager" onClick={()=>{setTo("manager");input.current?.focus();}}><span className="jt-workstation" aria-hidden="true"><i></i><b>GM</b></span><strong>Office Manager</strong><small>Gives work to desks</small></button>
+            </svg>}
+            <button className="jt-desk jt-manager" aria-label="Office Manager: give instructions" title="Talk to the Office Manager (demo)" onClick={()=>{setTo("manager");input.current?.focus();}}>
+              {bridgeFailed?<span className="jt-workstation" aria-hidden="true"><i></i><b>GM</b></span>:null}
+              <span className="jt-desk-badge"><strong>Office Manager</strong><span className="jt-desk-short" aria-hidden="true">GM</span><small>{bridgeFailed?"Gives work to desks":"Talk to manager"}</small></span>
+            </button>
             {desks.map(d=>{
               const tasks=work.filter(item=>item.to===d.id&&item.stage!=="Done");
               const state=tasks.some(item=>item.stage==="Working")?"Working":tasks.some(item=>item.stage==="Needs review")?"Review":tasks.length?"Queued":"Idle";
-              return <button key={d.id} className={"jt-desk jt-desk-"+d.position} onClick={()=>openDesk(d.id)}><span className="jt-workstation" aria-hidden="true"><i></i><b>{d.short}</b></span><strong>{d.name}</strong><small data-state={state}>{state}</small></button>;
+              return <button key={d.id} className={"jt-desk jt-desk-"+d.position} aria-label={d.name+" "+state+" (demo)"} aria-pressed={view==="tracker"&&filter===d.id} title={d.name+": "+state+" (demo)"} onClick={()=>openDesk(d.id)}>
+                {bridgeFailed?<span className="jt-workstation" aria-hidden="true"><i></i><b>{d.short}</b></span>:null}
+                <span className="jt-desk-badge"><strong>{d.name}</strong><span className="jt-desk-short" aria-hidden="true">{d.short}</span><small data-state={state}>{state}</small></span>
+              </button>;
             })}
+          </div>
           </div>
         </div>
       </section>
