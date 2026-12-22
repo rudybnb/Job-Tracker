@@ -88,8 +88,8 @@ function SupportingFiles({jobId,count}:{jobId:string;count:number}) {
   return <details onToggle={e=>setOpen(e.currentTarget.open)}><summary>Voice notes &amp; client finishes{count>0?` · ${count} awaiting review`:""}</summary>{open&&<JobEvidencePanel jobId={jobId}/>}</details>;
 }
 
-type AutoLine={description:string;phase:keyof typeof phases;category:string;unit:string;quantity:number;calculation:string;evidence:string;unitPence:number|null;totalPence:number|null;rateSource:string|null};
-type AutoTask={intake_ref:string;stage:string;detail:string;result:null|{takeoff:{drawingChecks:Record<string,{status:keyof typeof drawingStatuses;evidence:string}>};rows:AutoLine[];partialSubtotal:number;unpriced:number;openItems:string[];estimate:unknown}};
+type AutoLine={description:string;phase:keyof typeof phases;category:string;unit:string;quantity:number;calculation:string;evidence:string;unitPence:number|null;totalPence:number|null;rateSource:string|null;scope?:string;optionLabel?:string|null;supply?:string;pricingStatus?:string};
+type AutoTask={intake_ref:string;stage:string;detail:string;result:null|{takeoff:{drawingChecks:Record<string,{status:keyof typeof drawingStatuses;evidence:string}>};rows:AutoLine[];partialSubtotal:number;unpriced:number;openItems:string[];estimate:unknown;phaseSubtotals?:Record<string,number>;optionSubtotals?:Record<string,number>}};
 type AutoStatus={enabled:boolean;drive:boolean;estimating:boolean;rateCount:number;configurationError:boolean;folders:{folder_label:string;stage:string;detail:string;linked_intake:string|null}[];tasks:AutoTask[]};
 async function loadAuto(signal:AbortSignal):Promise<AutoStatus>{
   const r=await fetch('/api/ai-office/intake-status',{signal,credentials:'same-origin',cache:'no-store'});
@@ -99,9 +99,10 @@ async function loadAuto(signal:AbortSignal):Promise<AutoStatus>{
 function AutoWork({task}:{task:AutoTask}){
   return <details><summary>Automatic estimating · {task.stage}</summary><p>{task.detail}</p>
     {task.result&&<><p>Draft take-off only. Verify quantities and rates before issuing or buying.</p>
-    {task.result.unpriced>0&&<p>{task.result.unpriced} unpriced items. Priced items only: {formatPence(task.result.partialSubtotal)} (not the job total).</p>}
+    <p>{task.result.unpriced} unpriced or unresolved items. Matched base resource subtotal: {formatPence(task.result.partialSubtotal)} (not the job total; before contingency, markup or VAT).</p>
+    {!!Object.keys(task.result.optionSubtotals??{}).length&&<><h4>Matched option resources (excluded from base)</h4>{Object.entries(task.result.optionSubtotals??{}).map(([name,sum])=><p key={name}>{name}: {formatPence(sum)}</p>)}</>}
     <div style={{overflowX:'auto'}}><table aria-label="Automatic resource list"><thead><tr><th>Material / resource name</th><th>Unit price</th><th>Total needed</th><th>Total price</th></tr></thead>
-    <tbody>{task.result.rows.map((r,i)=><tr key={i}><td><details><summary>{r.description} · {phases[r.phase]}</summary><p>{r.category}: {r.calculation}</p><p>{r.evidence}</p><p>{r.rateSource??'Current matching rate not available'}</p></details></td><td>{r.unitPence===null?'Not priced':formatPence(r.unitPence)}</td><td>{r.quantity} {r.unit}</td><td>{r.totalPence===null?'Not priced':formatPence(r.totalPence)}</td></tr>)}</tbody></table></div>
+    <tbody>{task.result.rows.map((r,i)=><tr key={i}><td><details><summary>{r.description} · {phases[r.phase]}{r.scope==='option'?' · Option: '+r.optionLabel:r.scope==='review'?' · Review':''}</summary><p>{r.category}: {r.calculation}</p><p>{r.pricingStatus??'Awaiting review'}</p><p>{r.evidence}</p><p>{r.rateSource??'Current matching rate not available'}</p></details></td><td>{r.supply==='client'&&r.category==='MATERIAL'?'Client supplies':r.unitPence===null?'Not priced':formatPence(r.unitPence)}</td><td>{r.quantity} {r.unit}</td><td>{r.supply==='client'&&r.category==='MATERIAL'?'Excluded':r.totalPence===null?'Not priced':formatPence(r.totalPence)}</td></tr>)}</tbody></table></div>
     {!!task.result.openItems.length&&<><h4>Open items</h4><ul>{task.result.openItems.map((x,i)=><li key={i}>{x}</li>)}</ul></>}
     </>}
   </details>;

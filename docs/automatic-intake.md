@@ -19,8 +19,15 @@ Set secret environment values through the hosting dashboard:
 - SCULPT_ESTIMATE_RATE_BOOK_JSON: approved, dated rate rows. Each row includes
   code, category (MATERIAL/LABOUR/PLANT), exact description, unit, unitPence,
   source and checkedOn (YYYY-MM-DD). No model-generated unit rate is accepted.
-- SCULPT_AUTOMATED_INTAKE: true only after credentials, transfer permission,
-  model processing/budget and a narrow test have been approved.
+- SCULPT_AUTOMATED_INTAKE: true after read-only folder access and intake have
+  been approved. This alone never enables model processing.
+- SCULPT_ESTIMATE_PILOT_JSON: a separately approved one-job JSON object with
+  intakeId (exact pending UUID), sourceKey (exact private job folder ID),
+  manifest (64-character stable Drive manifest), and inputFingerprint
+  (64-character hash of the retained PDFs and evidence, including context).
+  Do not set alongside a model key until the owner approves processing and cost.
+  Each pilot is a single attempt, durably claimed before a provider call;
+  failed or interrupted attempts require a separately authorized retry design.
 
 If either connection is missing, its capability remains visibly disconnected.
 This module never hands a private service credential to the browser. AI calls
@@ -42,12 +49,19 @@ files remain in Drive and are identified. Source files are never deleted or move
 Existing exact drawings are reused; existing matching attachments not duplicated.
 Large 3D recordings remain outside this automatic file-transfer/AI analysis path.
 
+The initial paid estimating pilot requires an exact successful Imported receipt,
+a fresh successful Drive scan of the approved manifest, and an unchanged
+job fingerprint before every paid attempt. It never selects an older unrelated
+manual draft. A missing, failed, revised or incomplete scan sends no files.
 The internal estimating stage reads retained PDF, photo, and voice evidence and
 produces draft quantities with source references and explicit unresolved items.
-The model is not an independent QS or structural verification. Arithmetic,
-matching rates, 5% construction allowance, 30% markup and illustrative VAT are
-calculated by code. Unpriced lines or unresolved scope prevent a complete job
-price; partial priced sum is explicitly not a quote. The current private
+The model is not an independent QS or structural verification. The first run
+records base, option and review scope and explicit supply responsibility; only
+matched contractor-supplied base materials and applicable labour/plant enter
+the base subtotal. Client-supplied materials are excluded; options remain separate.
+The whole-job headline is always withheld until the separate reviewed estimate
+workflow confirms completeness, current rates, 5% allowance, 30% markup and VAT.
+Any partial priced sum is explicitly before allowance, markup and VAT, not a quote. The current private
 automation result is shown in AI Office only while the input fingerprint and
 date/rate book match. No historical approved estimate is overwritten.
 

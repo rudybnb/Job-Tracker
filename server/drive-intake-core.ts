@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { z } from 'zod';
 import { MAX_DRAWING_PDFS, MAX_DRAWING_PACK_BYTES, MAX_PDF_BYTES } from '../shared/drawing-pack-limits';
-import { workingEstimateSchema, type WorkingEstimate } from '../shared/working-estimate';
+import { workingEstimateSchema } from '../shared/working-estimate';
 import { validateEvidence } from './job-evidence';
 
 export const sha = (bytes:Buffer|string) => createHash('sha256').update(bytes).digest('hex');
@@ -45,40 +45,35 @@ const stage=z.enum(['shell','closeUp','finishes','handover']);
 const category=z.enum(['MATERIAL','LABOUR','PLANT']);
 export const takeoffSchema=z.object({
   drawingChecks:workingEstimateSchema.innerType().shape.drawingChecks,
-  lines:z.array(z.object({phase:stage,category,description:label,unit:label,quantity:z.number().finite().positive().max(1e8),calculation:label,evidence:label,rateCode:label.nullable()})).max(500),
+  lines:z.array(z.object({phase:stage,category,description:label,unit:label,quantity:z.number().finite().positive().max(1e8),calculation:label,evidence:label,rateCode:label.nullable(),scope:z.enum(["base","option","review"]).default("review"),optionLabel:label.nullable().default(null),supply:z.enum(["contractor","client","unknown","notApplicable"]).default("unknown")})).max(500),
   openItems:z.array(label).max(100),
   phaseScope:z.object({shell:label,closeUp:label,finishes:label,handover:label}),
 }).strict();
 export type Takeoff=z.infer<typeof takeoffSchema>;
 export const rateBookSchema=z.array(z.object({code:label,category,description:label,unit:label,unitPence:z.number().int().positive().max(1e9),source:label,checkedOn:z.string().regex(/^\d{4}-\d{2}-\d{2}$/)}).strict()).max(1500).superRefine((a,c)=>{if(new Set(a.map(x=>x.code)).size!==a.length)c.addIssue({code:'custom',message:'Duplicate rate codes'});});
 export type RateBook=z.infer<typeof rateBookSchema>;
-export function costTakeoff(takeoff:Takeoff,rates:RateBook,revision:string,now:Date){
+export function costTakeoff(takeoff:Takeoff,rates:RateBook,_revision:string,now:Date){
   const indexed=new Map(rates.map(r=>[r.code,r]));const direct={shell:0,closeUp:0,finishes:0,handover:0};
+  const optionSubtotals:Record<string,number>=Object.create(null);
   const rows=takeoff.lines.map(line=>{
+    const clientSupply=line.category==='MATERIAL'&&line.supply==='client';
+    const review=line.scope==='review'||(line.scope==='option'&&!line.optionLabel)||(line.category==='MATERIAL'&&line.supply!=='contractor'&&!clientSupply);
     const matches=rates.filter(x=>x.category===line.category&&normalize(x.unit)===normalize(line.unit)&&normalize(x.description)===normalize(line.description));
     const r=line.rateCode?indexed.get(line.rateCode):matches.length===1?matches[0]:undefined;
     const date=r?new Date(r.checkedOn+'T00:00:00Z'):null;
-    const valid=r&&r.category===line.category&&normalize(r.unit)===normalize(line.unit)&&normalize(r.description)===normalize(line.description)&&date&&Date.parse(r.checkedOn)<=now.getTime()&&now.getTime()-date.getTime()<=30*86400000;
-    const total=valid?Math.round(line.quantity*r.unitPence):null;
-    if(total!==null)direct[line.phase]+=total;
-    return {...line,unitPence:valid?r.unitPence:null,totalPence:total,rateSource:valid?`${r.source} (${r.checkedOn})`:null};
+    const valid=!clientSupply&&!review&&r&&r.category===line.category&&normalize(r.unit)===normalize(line.unit)&&normalize(r.description)===normalize(line.description)&&date&&Date.parse(r.checkedOn)<=now.getTime()&&now.getTime()-date.getTime()<=30*86400000;
+    const total=clientSupply?0:valid?Math.round(line.quantity*r.unitPence):null;
+    if(total!==null&&line.scope==='base'&&!review&&!clientSupply)direct[line.phase]+=total;
+    if(total!==null&&line.scope==='option'&&line.optionLabel&&!review&&!clientSupply)optionSubtotals[line.optionLabel]=(optionSubtotals[line.optionLabel]??0)+total;
+    return {...line,unitPence:valid?r.unitPence:null,totalPence:total,rateSource:valid?`${r.source} (${r.checkedOn})`:null,pricingStatus:clientSupply?'Client supplies — material excluded':review?'Scope or supply responsibility needs review':valid?'Matched dated rate':'Current matching rate not available'};
   });
   const unresolved=takeoff.openItems.slice();const unpriced=rows.filter(r=>r.totalPence===null).length;
-  if(unpriced)unresolved.push(`${unpriced} resource lines need matching current supplier or labour rates.`);
+  if(unpriced)unresolved.push(`${unpriced} resource lines need scope, supply responsibility or matching current rates.`);
   if(!rows.length)unresolved.push('No quantified work items extracted.');
-  // A partial subtotal is not presented as the full job price. Unknown scope remains explicit.
+  // A model cannot certify its own completeness. This first automatic pass
+  // always remains an evidenced take-off with partial base and option subtotals.
+  // A reviewed estimate is created only through the separate admin workflow.
+  unresolved.push('Whole-job price withheld: review required scope, base versus options, supply responsibility and rates before pricing.');
   const partialSubtotal=Object.values(direct).reduce((a,b)=>a+b,0);
-  let estimate:WorkingEstimate|null=null;
-  if(!unresolved.length&&rows.length&&partialSubtotal>0){
-    const buildCost=Math.round(partialSubtotal*1.05),markup=Math.round(buildCost*.3),exVat=buildCost+markup;
-    const phases={shell:0,closeUp:0,finishes:0,handover:0};
-    const allocations=(Object.keys(direct) as (keyof typeof direct)[]).map(key=>({key,exact:exVat*direct[key]/partialSubtotal}));
-    for(const a of allocations)phases[a.key]=Math.floor(a.exact);
-    const remainder=exVat-Object.values(phases).reduce((a,b)=>a+b,0);
-    allocations.sort((a,b)=>(b.exact-Math.floor(b.exact))-(a.exact-Math.floor(a.exact)));
-    for(let i=0;i<remainder;i++)phases[allocations[i%allocations.length].key]++;
-    const illustrativeVat=Math.round(exVat*.2);
-    estimate=workingEstimateSchema.parse({schemaVersion:1,revision,sourceTitle:'Automatic draft estimate · 5% contingency',buildCost,markup,exVat,illustrativeVat,totalWithIllustrativeVat:exVat+illustrativeVat,phases,options:[],drawingChecks:takeoff.drawingChecks,nextCheck:'Review drawing take-off, rates and tender scope before quoting.'});
-  }
-  return {rows,partialSubtotal,unpriced,openItems:unresolved,estimate};
+  return {rows,partialSubtotal,phaseSubtotals:direct,optionSubtotals,unpriced,openItems:unresolved,estimate:null};
 }

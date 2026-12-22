@@ -1,11 +1,11 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {classifyFiles,costTakeoff,destination,sha,rateBookSchema,takeoffSchema} from '../server/drive-intake-core';
-import {intakeConfig} from '../server/drive-intake-worker';
+import {driveBatchManifest,intakeConfig,parseApprovedPilot,IntakeWorker} from '../server/drive-intake-worker';
 const byte=(name:string,body:string,mimeType='application/pdf')=>({id:name,version:'1',name,mimeType,bytes:Buffer.from(body),size:Buffer.byteLength(body)});
 const date=new Date('2026-12-22T00:00:00Z');
 const check={status:'partial' as const,evidence:'Source 1, page 1'};
-const base={drawingChecks:{planning:check,existing:check,proposed:check,structural:check},phaseScope:{shell:'Foundations',closeUp:'None shown',finishes:'None shown',handover:'None shown'},openItems:[],lines:[{phase:'shell' as const,category:'MATERIAL' as const,description:'Facing brick',unit:'each',quantity:100,calculation:'5 m2 x 20',evidence:'Source 1, p1',rateCode:'brick'}]};
+const base={drawingChecks:{planning:check,existing:check,proposed:check,structural:check},phaseScope:{shell:'Foundations',closeUp:'None shown',finishes:'None shown',handover:'None shown'},openItems:[],lines:[{phase:'shell' as const,category:'MATERIAL' as const,description:'Facing brick',unit:'each',quantity:100,calculation:'5 m2 x 20',evidence:'Source 1, p1',rateCode:'brick',scope:'base' as const,optionLabel:null,supply:'contractor' as const}]};
 const book=rateBookSchema.parse([{code:'brick',category:'MATERIAL',description:'Facing brick',unit:'each',unitPence:200,source:'Synthetic fixture',checkedOn:'2026-12-20'}]);
 test('PDF and evidence deduplication and video rejection',()=>{
  const f=byte('plan.pdf','%PDF-123');
@@ -21,13 +21,12 @@ test('same drawing pack in any order reuses identity, conflicting/revised pack n
  assert.equal(destination(['x'],null,[c]).kind,'blocked');
  assert.equal(destination(['x'],'12 Test Rd',[c]).kind,'new');
 });
-test('strict rate match, provisional price arithmetic and four phase reconciliation',()=>{
+test('strict rate match and partial base phase reconciliation without full price',()=>{
  const data=costTakeoff(takeoffSchema.parse(base),book,'test',date);
- assert.equal(data.estimate?.buildCost,21000);
- assert.equal(data.estimate?.markup,6300);
- assert.equal(data.estimate?.exVat,27300);
- assert.equal(data.estimate?.totalWithIllustrativeVat,32760);
- assert.equal(Object.values(data.estimate!.phases).reduce((a,b)=>a+b,0),27300);
+ assert.equal(data.estimate,null);
+ assert.equal(data.partialSubtotal,20000);
+ assert.equal(Object.values(data.phaseSubtotals).reduce((a,b)=>a+b,0),20000);
+ assert.match(data.openItems.join(' '),/Whole-job price withheld/);
  assert.equal(data.rows[0].rateSource,'Synthetic fixture (2026-12-20)');
 });
 test('never display a full job price for missing rate, wrong item, stale source or open scope',()=>{
@@ -40,4 +39,45 @@ test('never display a full job price for missing rate, wrong item, stale source 
 test('automatic feature off by default; no credentials are required for manual uploads',()=>{
  assert.equal(intakeConfig({}).enabled,false);
  assert.equal(intakeConfig({SCULPT_AUTOMATED_INTAKE:'true'}).enabled,true);
+});
+
+test('paid estimating requires an explicit valid pilot and a successful matching Drive scan',async()=>{
+ const batch={key:'pilot-folder',name:'Pilot',items:[{id:'file-1',name:'drawing.pdf',mimeType:'application/pdf',version:'1',size:'100'}]};
+ const pilot={intakeId:'f7d3a39a-346e-4d3f-9706-f83de77d1a20',sourceKey:batch.key,manifest:driveBatchManifest(batch),inputFingerprint:'b'.repeat(64)};
+ assert.deepEqual(parseApprovedPilot(JSON.stringify(pilot)),pilot);
+ for(const invalid of [undefined,'not JSON','{}',JSON.stringify({...pilot,manifest:'anything'}),JSON.stringify({...pilot,extra:'unapproved'})])assert.equal(parseApprovedPilot(invalid),undefined);
+ assert.notEqual(driveBatchManifest({...batch,items:[{...batch.items[0],version:'2'}]}),pilot.manifest);
+ let sqlCalls=0,providerCalls=0;
+ const sql=(async()=>{sqlCalls++;throw new Error('unexpected database access');}) as any;
+ const source={batches:async()=>[batch],download:async()=>{throw new Error('unexpected download');}};
+ const estimator={extract:async()=>{providerCalls++;return takeoffSchema.parse(base);}};
+ const unapproved=new IntakeWorker(sql,{enabled:true},{source,estimator});
+ await unapproved.estimateOne([batch]);
+ const approved=new IntakeWorker(sql,{enabled:true,pilotJson:JSON.stringify(pilot)},{source,estimator});
+ await approved.estimateOne([]);
+ await approved.estimateOne([{...batch,items:[{...batch.items[0],version:'2'}]}]);
+ assert.equal(sqlCalls,0);assert.equal(providerCalls,0);
+});
+
+test('option and client-supplied items never inflate the partial base price',()=>{
+ const line=base.lines[0];
+ const rows=[
+ {...line,description:'Base masonry',quantity:1,rateCode:'base'},
+ {...line,description:'Kitchen',phase:'finishes',quantity:1,rateCode:'kit',scope:'option',optionLabel:'Kitchen'},
+ {...line,description:'Boiler',phase:'finishes',quantity:1,rateCode:'boiler',scope:'option',optionLabel:'Boiler'},
+ {...line,description:'Client tile',phase:'finishes',quantity:1,rateCode:'tile',supply:'client'},
+ {...line,description:'Tile fitting',phase:'finishes',category:'LABOUR',quantity:1,rateCode:'fit',supply:'notApplicable'},
+ {...line,description:'Adhesive',phase:'finishes',quantity:1,rateCode:'adhesive'},
+ {...line,description:'Unclear item',phase:'finishes',quantity:1,rateCode:'unknown',scope:'review'},
+ ];
+ const amounts=[100000,30000,20000,5000,12000,3000,9000];
+ const rates=rateBookSchema.parse(rows.map((r,i)=>({...book[0],code:r.rateCode,category:r.category,description:r.description,unitPence:amounts[i]})));
+ const price=costTakeoff(takeoffSchema.parse({...base,lines:rows}),rates,'test',date);
+ assert.equal(price.partialSubtotal,115000);
+ assert.equal(price.optionSubtotals.Kitchen,30000);
+ assert.equal(price.optionSubtotals.Boiler,20000);
+ assert.equal(price.rows[3].totalPence,0);
+ assert.equal(price.rows[3].unitPence,null);
+ assert.equal(price.rows[6].totalPence,null);
+ assert.equal(price.estimate,null);
 });
