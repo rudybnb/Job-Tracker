@@ -1,3 +1,4 @@
+import {ReadingPanel,SavedReading} from "./drawing-trace-panel";
 import { useEffect, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { FileSearch, Upload, ExternalLink, Trash2 } from "lucide-react";
@@ -59,6 +60,7 @@ export default function DrawingUploadReview() {
   const openedFromLink = useRef(false);
   const pendingRead = useRef<AbortController | null>(null);
   const applied = useRef<Partial<Record<DetailField, string>>>({});
+  const [progress,setProgress]=useState("");
   const [reading, setReading] = useState(false);
   const [suggestions, setSuggestions] = useState<Awaited<ReturnType<typeof readDrawingDetails>> | null>(null);
   const [readMessage, setReadMessage] = useState("");
@@ -184,8 +186,9 @@ export default function DrawingUploadReview() {
     if (error || !files.length) return;
     const controller = new AbortController();
     pendingRead.current = controller;
+    setProgress("Preparing local review…");
     setReading(true);
-    void readDrawingDetails(files, controller.signal).then(result => {
+    void readDrawingDetails(files, controller.signal, s=>{if(!controller.signal.aborted)setProgress(s)}).then(result => {
       if (!controller.signal.aborted) setSuggestions(result);
     }).catch(() => {
       if (!controller.signal.aborted) setReadMessage("Could not read the drawing text. Enter the details manually to continue.");
@@ -224,7 +227,7 @@ export default function DrawingUploadReview() {
           <FileSearch className="mt-1 h-6 w-6 text-amber-400" />
           <div>
             <h2 className="text-xl font-bold text-amber-400">Upload PDF Drawing Pack</h2>
-            <p className="mt-1 text-sm text-slate-300">Select all the PDFs for one job. Check the suggested title-block details before saving. Measurements and pricing still need manual review.</p>
+            <p className="mt-1 text-sm text-slate-300">Select all the PDFs for one job. See what was read, check sizes and inspect pricing before approval. Select files to preview locally without creating a job.</p>
             <p className="mt-1 text-xs text-slate-500">PDF only · Up to {MAX_DRAWING_PDFS} files · 15 MB per file · 50 MB total</p>
           </div>
         </div>
@@ -253,11 +256,13 @@ export default function DrawingUploadReview() {
                   }}>Remove</button>
               </li>)}</ul>
           </div>}
+          {suggestions && selectedFiles.length>0 && <ReadingPanel data={{trace:suggestions.trace,files:selectedFiles}}/>}
+          {reading && <p className="sm:col-span-2 text-amber-200" role="status">{progress}</p>}
           {reading && <div className="flex flex-wrap items-center gap-3 text-sm text-slate-300 sm:col-span-2">
             <span role="status">Reading the PDF title blocks…</span>
             <button type="button" className="text-amber-300 underline" onClick={() => {
               pendingRead.current?.abort(); setReading(false); setReadMessage("Reading skipped. Enter the details manually to continue.");
-            }}>Enter details manually</button>
+            }}>Stop reading and enter details manually</button>
           </div>}
           {suggestions && <section aria-label="Suggested drawing details" className="min-w-0 rounded border border-slate-700 p-3 text-sm text-slate-300 sm:col-span-2">
             <p className="font-semibold text-amber-300">Suggested drawing details</p>
@@ -309,6 +314,7 @@ export default function DrawingUploadReview() {
                 className="mt-2 inline-flex items-center gap-1 rounded border border-red-500/60 px-3 py-1 text-sm text-red-300"><Trash2 className="h-4 w-4"/>Remove unused draft</button>}
             </div>
           </div>
+          <SavedReading key={JSON.stringify([review.id,review.source_hash,review.files?.map(f=>f.source_hash)])} review={review}/>
           <ReviewSection title="Original Drawing Files">
             <ul className="space-y-1">
               {(review.files ?? [{ position: 1, original_filename: review.original_filename, source_hash: review.source_hash }]).map((file) =>
