@@ -205,6 +205,7 @@ export function setupSimpleRoutes(app: Express) {
 
   // Check session status
   app.get("/api/simple-session", (req, res) => {
+    res.set("Cache-Control","private, no-store");
     if (req.session?.userId) {
       res.json({
         authenticated: true,

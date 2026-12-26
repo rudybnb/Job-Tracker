@@ -82,13 +82,14 @@ export default function Login() {
 
   const { toast } = useToast();
 
+  const resumeUpload=new URLSearchParams(window.location.search).get("returnTo")==="upload";
   // Check login state on mount
   useEffect(() => {
     const loggedIn = localStorage.getItem("isLoggedIn") === "true";
     const role = localStorage.getItem("userRole");
     const contractor = localStorage.getItem("contractorName");
 
-    if (loggedIn && role === "contractor" && contractor) {
+    if (!resumeUpload && loggedIn && role === "contractor" && contractor) {
       setIsAuthenticated(true);
       setAuthContractorName(contractor);
     }
@@ -117,6 +118,7 @@ export default function Login() {
 
     const isLoggedIn = localStorage.getItem("isLoggedIn") === "true";
     const userRole = localStorage.getItem("userRole");
+    if (resumeUpload) return;
     if (isLoggedIn && userRole === "contractor") {
       const pendingToken = sessionStorage.getItem("pendingQrToken") || params.get("t") || params.get("qrToken");
       if (pendingToken) {
@@ -257,7 +259,7 @@ export default function Login() {
 
     try {
       // 1. Admin login
-      const adminResponse = await apiFetch("/api/simple-admin-login", {
+      const adminResponse = await (resumeUpload ? fetch : apiFetch)("/api/simple-admin-login", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ username, password }),
@@ -269,11 +271,15 @@ export default function Login() {
         localStorage.setItem("userRole", staff.role);
         localStorage.setItem("isLoggedIn", "true");
         localStorage.setItem("adminName", staff.fullName || staff.username);
-        window.location.href = "/admin";
+        window.location.href = resumeUpload ? "/upload" : "/admin";
         toast({ title: "Login Successful", description: `Welcome back, ${staff.fullName || staff.username}!` });
         return;
       }
 
+      if(resumeUpload){
+        toast({title:"Administrator sign-in required",description:"Check your office login and try again.",variant:"destructive"});
+        return;
+      }
       // 2. Contractor login
       const response = await apiFetch("/api/simple-contractor-login", {
         method: "POST",

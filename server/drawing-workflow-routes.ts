@@ -3,7 +3,9 @@ import multer from "multer";
 import { createHash } from "node:crypto";
 import { MAX_DRAWING_PDFS, MAX_DRAWING_PACK_BYTES, MAX_PDF_BYTES } from "@shared/drawing-pack-limits";
 import { z } from "zod";
-import { createUnresolvedDrawingAnalysis, drawingAnalysisSchema } from "@shared/drawing-workflow";
+import { uploadPricing } from "./upload-pricing";
+import { extractUpload } from "./upload-engine";
+import { drawingAnalysisSchema } from "@shared/drawing-workflow";
 import { requireAdmin } from "./integration-review-route.ts";
 import { DrawingWorkflowError, type DrawingWorkflowRepository } from "./drawing-workflow-repository.ts";
 
@@ -48,6 +50,9 @@ function actorName(request: express.Request): string {
 }
 
 function sendError(response: express.Response, error: unknown): void {
+  if (error instanceof Error && error.message==="DRAWING_READER_BUSY") {
+    response.status(503).json({error:"Another pack is being read. Keep the selection and try again shortly."}); return;
+  }
   if (error instanceof DrawingWorkflowError) {
     response.status(error.statusCode).json({ error: error.message, details: error.details });
     return;
@@ -68,9 +73,9 @@ function sendError(response: express.Response, error: unknown): void {
 export function createDrawingWorkflowRouter(repository: DrawingWorkflowRepository) {
   const router = express.Router();
   router.get("/api/drawing-intakes/capabilities", (_request, response) => {
-    response.json({ pdf: true, dwg: false, extractionEngineConnected: false, maxPdfBytes: MAX_PDF_BYTES, maxPdfFiles: MAX_DRAWING_PDFS, maxPackBytes: MAX_DRAWING_PACK_BYTES });
+    response.json({ pdf: true, dwg: false, extractionEngineConnected: true, extractionMode: "local-pdf-text", automaticQuote: false, maxPdfBytes: MAX_PDF_BYTES, maxPdfFiles: MAX_DRAWING_PDFS, maxPackBytes: MAX_DRAWING_PACK_BYTES });
   });
-  router.use("/api/drawing-intakes", requireAdmin as RequestHandler);
+  router.use("/api/drawing-intakes", requireAdmin as RequestHandler, (_req, res, next) => { res.set("Cache-Control","private, no-store"); next(); });
 
   router.get("/api/drawing-intakes", async (_request, response) => {
     try { response.json(await repository.list()); } catch (error) { sendError(response, error); }
@@ -84,7 +89,9 @@ export function createDrawingWorkflowRouter(repository: DrawingWorkflowRepositor
     } catch (error) { sendError(response, error); }
   });
 
-  router.post("/api/drawing-intakes", (request, response) => {
+  router.post(["/api/drawing-intakes","/api/drawing-intakes/replay"], (request, response) => {
+    const replay = request.path.replace(/\/$/,"").toLowerCase().endsWith("/replay");
+    if(request.get("Sec-Fetch-Site")==="cross-site")return response.sendStatus(403);
     pdfUpload(request, response, async (uploadError) => {
       try {
         if (uploadError) throw uploadError;
@@ -105,15 +112,23 @@ export function createDrawingWorkflowRouter(repository: DrawingWorkflowRepositor
             mimeType: "application/pdf", buffer: file.buffer,
           };
         });
+        if(replay){
+          // Exercise the real multipart reader without creating or changing a job.
+          const scan=await extractUpload(drawings);
+          const pricing=uploadPricing("preview",scan.raw.hashes,[],scan.analysis);
+          response.json({...scan,pricing,saved:false});
+          return;
+        }
         const metadata = z.object({
           projectTitle: z.string().trim().min(1, "Enter a project title."),
           location: z.string().trim().min(1, "Enter a site or location."),
           clientName: z.string().trim().optional(),
         }).parse(request.body);
         const [first, ...additionalFiles] = drawings;
+        const scan = await extractUpload(drawings);
         const result = await repository.createDraft({
           ...metadata, clientName: metadata.clientName || null,
-          ...first, additionalFiles, analysis: createUnresolvedDrawingAnalysis(),
+          ...first, additionalFiles, analysis: scan.analysis, extraction: scan.raw,
         });
         response.status((result as { reused?: boolean }).reused ? 200 : 201).json(result);
       } catch (error) { sendError(response, error); }

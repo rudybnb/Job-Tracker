@@ -7,6 +7,7 @@ type Job = {id:string;title:string;location:string;client_name:string|null};
 const maxBytes=15*1024*1024;
 async function getJson<T>(url:string,signal?:AbortSignal):Promise<T>{
  const res=await fetch(url,{credentials:"same-origin",cache:"no-store",signal});
+ if(res.status===401)window.dispatchEvent(new Event("upload-session-expired"));
  if(!res.ok){const data=await res.json().catch(()=>({}));throw new Error(data.error||"Could not open supporting files.");}return res.json();
 }
 export function JobEvidencePanel({jobId}:{jobId:string}) {

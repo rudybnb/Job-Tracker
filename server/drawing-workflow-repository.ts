@@ -1,3 +1,5 @@
+import { uploadPricing } from "./upload-pricing";
+import type { analysePack } from "./upload-engine";
 import { workingEstimateLinkSchema, type WorkingEstimateLink } from "@shared/working-estimate";
 import { createHash } from "node:crypto";
 import type { Sql } from "postgres";
@@ -25,6 +27,7 @@ export interface CreateDrawingDraftInput extends DrawingPdf {
   additionalFiles?: DrawingPdf[];
   analysis: DrawingAnalysis;
   automation?: boolean;
+  extraction?: ReturnType<typeof analysePack>["raw"];
 }
 
 export interface DrawingWorkflowRepository {
@@ -89,10 +92,10 @@ export class PostgresDrawingWorkflowRepository implements DrawingWorkflowReposit
           reason_code, review_reason, source_metadata
         ) VALUES (
           ${job.id}, 'PDF', 'drawing-pdf', ${input.filename}, ${files.length === 1 ? hash : packHash},
-          1, false, 'manual-review-v1', 'RECEIVED', 'UNRESOLVED',
-          'NO_EXTRACTION_ENGINE',
-          'No PDF drawing extraction engine is connected; administrator review is required.',
-          (${JSON.stringify({ retainedIn: "drawing_intake", mimeType: input.mimeType, fileSize: input.buffer.length, fileCount: files.length })}::text)::jsonb
+          1, false, ${input.extraction?.engine ?? "manual-review-v1"}, 'RECEIVED', 'UNRESOLVED',
+          ${input.extraction ? "QUANTITY_REVIEW" : "NO_EXTRACTION_ENGINE"},
+          ${input.extraction ? "PDF evidence extracted. Independent quantity review required." : "Manual PDF review required."},
+          (${JSON.stringify({ retainedIn: "drawing_intake", mimeType: input.mimeType, fileSize: input.buffer.length, fileCount: files.length, extraction:input.extraction, initialAnalysis:input.extraction ? input.analysis : undefined })}::text)::jsonb
         ) RETURNING id
       `;
       const [intake] = await tx`
@@ -278,7 +281,8 @@ export class PostgresDrawingWorkflowRepository implements DrawingWorkflowReposit
 
   async get(id: string): Promise<any | null> {
     const [intake] = await this.sql`
-      SELECT d.id, d.job_id, d.source_import_id, d.original_filename, d.mime_type, d.file_size,
+      SELECT (SELECT source_metadata->'extraction' FROM project_source_import WHERE id=d.source_import_id) AS extraction,
+             d.id, d.job_id, d.source_import_id, d.original_filename, d.mime_type, d.file_size,
              d.source_hash, d.status, d.analysis, d.approved_by, d.approved_at,
              d.accepted_by, d.accepted_at, d.acceptance_reference, d.converted_at,
              d.created_at, d.updated_at, j.title AS job_title, j.client_name, j.location,
@@ -299,10 +303,16 @@ export class PostgresDrawingWorkflowRepository implements DrawingWorkflowReposit
       SELECT position, original_filename, file_size, source_hash
       FROM drawing_intake_file WHERE drawing_intake_id = ${id} ORDER BY position
     `;
-    return { ...intake, quoteVersions, files: [
+    const pricing = intake.extraction ? await this.priceReview(this.sql,intake,[intake.source_hash,...extras.map(f=>f.source_hash)]) : undefined;
+    return { ...intake, pricing, quoteVersions, files: [
       { position: 1, original_filename: intake.original_filename, file_size: intake.file_size, source_hash: intake.source_hash },
       ...extras,
     ] };
+  }
+
+  private async priceReview(sql:Sql | import("postgres").TransactionSql, intake:any, hashes:string[]) {
+    const support=await sql`SELECT kind,source_hash,context FROM job_evidence WHERE job_id=${intake.job_id} ORDER BY id`;
+    return uploadPricing(intake.id,hashes,support.map(r=>JSON.stringify([r.kind,r.source_hash,r.context])),drawingAnalysisSchema.parse(intake.analysis));
   }
 
   async removeSheet(id: string, jobId: string, position: number, hash: string, actor: string) {
@@ -324,7 +334,7 @@ export class PostgresDrawingWorkflowRepository implements DrawingWorkflowReposit
   async updateAnalysis(id: string, analysis: DrawingAnalysis): Promise<unknown> {
     const [updated] = await this.sql`
       UPDATE drawing_intake
-      SET analysis = ${this.sql.json(analysis)}, status = 'REVIEW_REQUIRED', updated_at = now()
+      SET analysis = (${JSON.stringify(analysis)}::text)::jsonb, status = 'REVIEW_REQUIRED', updated_at = now()
       WHERE id = ${id} AND status IN ('REVIEW_REQUIRED', 'APPROVED')
       RETURNING id, job_id, status, analysis, updated_at
     `;
@@ -337,7 +347,17 @@ export class PostgresDrawingWorkflowRepository implements DrawingWorkflowReposit
       const [intake] = await tx`SELECT * FROM drawing_intake WHERE id = ${id} FOR UPDATE`;
       if (!intake) throw new DrawingWorkflowError("Drawing review not found.", 404);
       if (intake.status !== "REVIEW_REQUIRED") throw new DrawingWorkflowError("Only a review-required drawing can be approved.", 409);
-      const analysis = drawingAnalysisSchema.parse(intake.analysis);
+      let analysis = drawingAnalysisSchema.parse(intake.analysis);
+      const [source] = await tx`SELECT parser_version FROM project_source_import WHERE id=${intake.source_import_id} FOR UPDATE`;
+      if (!source) throw new DrawingWorkflowError("Missing source import.",409);
+      let checkedTotals;
+      if (source.parser_version==="pdf-text-quantity-v1") {
+        const extras=await tx`SELECT source_hash FROM drawing_intake_file WHERE drawing_intake_id=${id} ORDER BY position FOR UPDATE`;
+        const priced=await this.priceReview(tx,intake,[intake.source_hash,...extras.map(r=>r.source_hash)]);
+        if(!priced.analysis)throw new DrawingWorkflowError(priced.reason,422);
+        analysis=priced.analysis;
+        checkedTotals=priced.totals;
+      }
       const issues = getDrawingApprovalIssues(analysis);
       if (issues.length > 0) throw new DrawingWorkflowError("Drawing review is not ready for approval.", 422, issues);
 
@@ -349,11 +369,11 @@ export class PostgresDrawingWorkflowRepository implements DrawingWorkflowReposit
         UPDATE budget_quote_version SET status = 'SUPERSEDED'
         WHERE drawing_intake_id = ${id} AND status = 'APPROVED_FOR_CLIENT'
       `;
-      const totals = calculateBudgetQuoteTotals(analysis);
+      const totals = checkedTotals ?? calculateBudgetQuoteTotals(analysis);
       const [quote] = await tx`
         INSERT INTO budget_quote_version (
           drawing_intake_id, job_id, version_number, scope_snapshot, totals, approved_by, approved_at
-        ) VALUES (${id}, ${intake.job_id}, ${versionRow.next_version}, ${this.sql.json(analysis)}, ${this.sql.json(totals)}, ${approvedBy}, now())
+        ) VALUES (${id}, ${intake.job_id}, ${versionRow.next_version}, (${JSON.stringify(analysis)}::text)::jsonb, (${JSON.stringify(totals)}::text)::jsonb, ${approvedBy}, now())
         RETURNING *
       `;
       await tx`

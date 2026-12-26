@@ -125,7 +125,9 @@ test("PDF upload route retains the original bytes and creates unresolved analysi
     assert.equal(response.status, 201);
     assert.equal(repository.created.length, 1);
     assert.deepEqual(repository.created[0].buffer, pdf);
-    assert.equal(repository.created[0].analysis.extractionEngine, "none-connected");
+    assert.equal(repository.created[0].analysis.extractionEngine, "pdf-text-quantity-v1");
+    assert.ok(getDrawingApprovalIssues(repository.created[0].analysis).length);
+    assert.equal(repository.created[0].analysis.workItems.length,0);
     assert.equal(repository.created[0].analysis.rooms.length, 0);
   });
 });
@@ -348,4 +350,20 @@ test("drawing draft and saved sheet removals require administrator, origin, and 
   assert.equal((await remove("",{jobId:"draft"})).status,200);
   assert.deepEqual(repo.removed[1],{id,jobId:"draft",actor:"drawing-reviewer"});
  });
+});
+
+test("multipart replay requires admin, exercises the price hold and never creates a draft",async()=>{
+  for(const admin of [true,false])await withServer(admin,async(base,repository)=>{
+    const form=new FormData();
+    form.append("drawingFile",new Blob(["%PDF-1.4\n%%EOF"]),"check.pdf");
+    const result=await fetch(base+"/api/drawing-intakes/replay",{method:"POST",body:form});
+    assert.equal(result.status,admin?200:401);
+    if(admin){
+      const data=await result.json();
+      assert.equal(data.pricing.totals,null);
+      assert.equal(data.saved,false);
+      assert.ok(data.analysis.unresolvedItems.length);
+    }
+    assert.equal(repository.created.length,0);
+  });
 });

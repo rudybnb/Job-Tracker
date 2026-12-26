@@ -25,6 +25,8 @@ type IntakeSummary = {
 
 type DrawingReview = IntakeSummary & {
   analysis: any;
+  extraction?: {register:unknown[];workload:Array<{category:string;quantity:number;unit:string;description:string;calculation:string;evidence:string}>};
+  pricing?: {reason:string;digest:string;totals:{MATERIAL:number;LABOUR:number;PLANT:number;grandTotal:number}|null};
   source_hash: string;
   removal_available?: boolean;
   sheet_removal_available?: boolean;
@@ -33,6 +35,7 @@ type DrawingReview = IntakeSummary & {
 };
 
 async function responseJson(response: Response) {
+  if(response.status===401) window.dispatchEvent(new Event("upload-session-expired"));
   const body = await response.json();
   if (!response.ok) throw new Error(body.details?.join?.(" ") || body.error || "Request failed");
   return body;
@@ -79,7 +82,7 @@ export default function DrawingUploadReview() {
     }
   }, [intakes]);
 
-  const { data: review } = useQuery<DrawingReview>({
+  const { data: review, error: reviewError } = useQuery<DrawingReview>({
     queryKey: ["/api/drawing-intakes", selectedId],
     enabled: !!selectedId,
     queryFn: async () => responseJson(await fetch(`/api/drawing-intakes/${selectedId}`)),
@@ -108,7 +111,7 @@ export default function DrawingUploadReview() {
       await refresh();
       void queryClient.invalidateQueries({queryKey:["job-evidence-jobs"]});
       toast({ title: body.reused ? "Existing draft opened" : "Draft drawing job created",
-        description: `${body.file_count ?? 1} PDF(s) saved together for manual review. No automatic pricing.` });
+        description: `${body.file_count ?? 1} PDF(s) retained. Open the review to see the evidence and pricing checks.` });
     },
     onError: (error: Error) => toast({ title: "PDF upload failed", description: error.message, variant: "destructive" }),
   });
@@ -304,6 +307,7 @@ export default function DrawingUploadReview() {
         </div>
       )}
 
+      {reviewError && <p role="alert" className="text-amber-300">Could not open the saved drawing review. Check access and reload.</p>}
       {review && analysis && (
         <div className="space-y-4 rounded-lg border border-slate-700 bg-slate-800 p-6">
           <div className="flex flex-wrap items-center justify-between gap-3">
@@ -314,6 +318,18 @@ export default function DrawingUploadReview() {
                 className="mt-2 inline-flex items-center gap-1 rounded border border-red-500/60 px-3 py-1 text-sm text-red-300"><Trash2 className="h-4 w-4"/>Remove unused draft</button>}
             </div>
           </div>
+          {review.extraction && <ReviewSection title="Server quantity and pricing checks">
+            <p>{review.extraction.register.length} pages inspected · {analysis.measuredQuantities.length} reference measurements · {analysis.unresolvedItems.filter((i:any)=>i.status==="OPEN").length} open checks</p>
+            <p className="my-2 text-amber-200">{review.pricing?.totals?"Office draft":"Pricing held"} · {review.pricing?.reason}</p>
+            {review.pricing?.totals && <div className="grid gap-2 sm:grid-cols-3">
+              {(["MATERIAL","LABOUR","PLANT"] as const).map(c=><p key={c}>{c} £{review.pricing!.totals![c].toFixed(2)}</p>)}
+            </div>}
+            <details><summary className="cursor-pointer text-sky-300">Review evidence and resource calculations</summary>
+              {analysis.measuredQuantities.map((q:any,i:number)=><p className="my-2" key={i}>{q.description} · {q.quantity} {q.unit} · {q.sourceEvidence}</p>)}
+              {review.extraction.workload.map((r,i)=><p key={i}>{r.category} · {r.description} · {r.quantity} {r.unit} · {r.calculation} · {r.evidence}</p>)}
+              <p className="break-all text-xs">Review fingerprint · {review.pricing?.digest}</p>
+            </details>
+          </ReviewSection>}
           <SavedReading key={JSON.stringify([review.id,review.source_hash,review.files?.map(f=>f.source_hash)])} review={review}/>
           <ReviewSection title="Original Drawing Files">
             <ul className="space-y-1">
@@ -357,11 +373,11 @@ export default function DrawingUploadReview() {
           {review.status === "REVIEW_REQUIRED" && (
             <div className="space-y-3">
               <label className="block text-sm font-semibold text-slate-200" htmlFor="drawing-review-json">Structured review data</label>
-              <p className="text-xs text-slate-400">Enter only values visible in the drawing or explicitly approved assumptions. Source evidence is mandatory.</p>
+              <p className="text-xs text-slate-400">Use only supported quantities. Unresolved items, allowances or missing audit evidence hold pricing. Source evidence is mandatory.</p>
               <textarea id="drawing-review-json" value={reviewJson} onChange={(event) => setReviewJson(event.target.value)} rows={22} className="w-full rounded border border-slate-600 bg-slate-950 p-3 font-mono text-xs text-slate-200" />
               <div className="flex flex-wrap gap-2">
                 <Button variant="outline" onClick={saveReview} disabled={actionMutation.isPending||removeMutation.isPending}>Save Review</Button>
-                <Button onClick={() => actionMutation.mutate({ path: `/api/drawing-intakes/${review.id}/approve` })} disabled={actionMutation.isPending||removeMutation.isPending} className="bg-amber-500 text-slate-950 hover:bg-amber-400">Approve & Generate Versioned Budget Quote</Button>
+                <Button onClick={() => actionMutation.mutate({ path: `/api/drawing-intakes/${review.id}/approve` })} disabled={actionMutation.isPending||removeMutation.isPending||!!review.extraction&&!review.pricing?.totals} className="bg-amber-500 text-slate-950 hover:bg-amber-400">Approve & Generate Versioned Budget Quote</Button>
               </div>
             </div>
           )}

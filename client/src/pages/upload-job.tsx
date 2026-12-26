@@ -1,3 +1,4 @@
+import { useEffect, useState } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import UploadCsv from "@/components/upload-csv";
 import { JobEvidenceSelector } from "@/components/job-evidence-panel";
@@ -57,7 +58,42 @@ function getStatusColor(status: string) {
   }
 }
 
+// Local login flags can outlive the server session after a deploy.
 export default function UploadJob() {
+  const [access,setAccess]=useState<"checking"|"ready"|"login"|"error">("checking");
+  useEffect(()=>{
+    let current:AbortController|undefined;
+    const check=async()=>{
+      current?.abort();
+      const controller=current=new AbortController();
+      try{
+        const response=await fetch("/api/simple-session",{cache:"no-store",credentials:"same-origin",signal:controller.signal});
+        if(!response.ok)throw Error();
+        const data=await response.json();
+        if(controller.signal.aborted)return;
+        const valid=data.authenticated===true && data.user?.id && ["admin","administrator","superadmin"].includes(String(data.user.role).toLowerCase());
+        setAccess(valid?"ready":"login");
+      }catch{if(!controller.signal.aborted)setAccess("error");}
+    };
+    const expired=()=>{current?.abort();setAccess("login");};
+    void check();
+    window.addEventListener("focus",check);
+    window.addEventListener("upload-session-expired",expired);
+    return ()=>{current?.abort();window.removeEventListener("focus",check);window.removeEventListener("upload-session-expired",expired);};
+  },[]);
+  if(access==="ready")return <AuthenticatedUploads/>;
+  return <main className="min-h-screen bg-slate-950 px-6 py-16 text-slate-100">
+    <section className="mx-auto max-w-lg space-y-5 rounded-xl border border-slate-700 bg-slate-900 p-6">
+      <h1 className="text-xl font-semibold">Drawing uploads</h1>
+      {access==="checking"?<p role="status">Checking your office session…</p>:
+       access==="login"?<><p>Sign in as an administrator to open your drawings. JobTracker will bring you back here.</p>
+       <a className="inline-block rounded bg-amber-400 px-4 py-2 font-medium text-slate-950" href="/login?returnTo=upload">Sign in to JobTracker</a></>:
+       <><p>Could not verify the office session. Check your connection.</p><button onClick={()=>location.reload()}>Try again</button></>}
+    </section>
+  </main>;
+}
+
+function AuthenticatedUploads() {
   const { toast } = useToast();
   const queryClient = useQueryClient();
   

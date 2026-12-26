@@ -1,6 +1,6 @@
 import {useState,useEffect} from "react";
 import {readDrawingDetails} from "@/lib/read-drawing-details";
-import {breakdown, groupMarks, padGroups, illustrations, type PackRead,type PageRead,type SavedLine} from "@/lib/drawing-trace";
+import {breakdown, groupMarks, padGroups, type PackRead,type PageRead,type SavedLine} from "@/lib/drawing-trace";
 import {MAX_DRAWING_PACK_BYTES,MAX_PDF_BYTES,MAX_DRAWING_PDFS} from "@shared/drawing-pack-limits";
 
 type Sheet={original_filename:string;position:number;source_hash:string}
@@ -20,7 +20,6 @@ function Pricing({data}:{data:Result}){
   const task=data.task
   const rows=task?.result?.rows??[]
   const groups=breakdown(rows)
-  const examples=illustrations(data.trace)
   const matches=groups.flatMap(c=>c.items)
   const sum=groups.reduce((n,c)=>n+(c.pence??0),0)
   const reconciled=sum===task?.result?.partialSubtotal
@@ -38,10 +37,6 @@ function Pricing({data}:{data:Result}){
       {rows.map((r,i)=><div className={stage} key={i}><b>{r.description} · {r.category} · {r.scope??"Review"}</b><p>{r.calculation}</p>
         <p>{r.quantity} {r.unit} {reconciled&&matches.includes(r)?" × "+gbp(r.unitPence!/100)+" = "+gbp(r.totalPence!/100):" · excluded from subtotal"} · {r.rateSource||r.pricingStatus||"Rate missing"}</p></div>)}</details>}
     {task?.result?.openItems?.map((s,i)=><p key={i}>{s}</p>)}
-    {examples.length>0&&<details className="mt-3"><summary className={heading}>See example rate calculations · excluded from totals</summary>
-      <p>Public price guides for the observed sizes. Check scope, specification, supplier, VAT and delivery. No approved rates or quantities are created here.</p>
-      {examples.map((r,i)=><div className={stage} key={i}><b>{r.name}</b><p>{r.math} · {gbp(r.lo)} – {gbp(r.hi)}</p>
-        <a className="text-sky-300 underline" href={r.url} target="_blank" rel="noopener noreferrer">{r.source}</a></div>)}</details>}
     <p className="mt-3 rounded border border-amber-500/40 p-3 text-amber-200">Whole-job price withheld. Check scope, quantities, stock, labour, hire and rates. This review cannot approve or send a quote.</p>
   </div>
 }
@@ -86,6 +81,31 @@ export function ReadingPanel({data}:{data:Result}){
     <Pricing data={data}/>
   </section>
 }
+function Replay({data}:{data:Result}){
+  const [status,setStatus]=useState("")
+  const [running,setRunning]=useState(false)
+  async function replay(){
+    setRunning(true)
+    setStatus("Reading original PDFs on JobTracker…")
+    try{
+      const form=new FormData()
+      data.files.forEach(f=>form.append("drawingFile",f,f.name))
+      const response=await fetch("/api/drawing-intakes/replay",{method:"POST",body:form})
+      if(response.status===401)window.dispatchEvent(new Event("upload-session-expired"))
+      if(!response.ok)throw Error()
+      const {raw,analysis,pricing,saved}=await response.json()
+      if(saved!==false||JSON.stringify(raw.hashes)!==JSON.stringify(data.trace.hashes))throw Error()
+      setStatus(raw.hashes.length+" PDFs matched · "+raw.register.length+" pages inspected · "+analysis.openingsAndSymbols.length+
+        " opening references · "+analysis.measuredQuantities.length+" measurements · "+analysis.unresolvedItems.length+
+        " open checks · "+(pricing.totals?"Review required":"Pricing held")+" · No changes saved")
+    }catch{setStatus("Replay could not be verified. Check file access and try again.")}
+    finally{setRunning(false)}
+  }
+  return <div className="my-3 rounded border border-slate-600 p-3">
+    <button className="text-sm text-sky-300 underline" type="button" onClick={replay} disabled={running}>Test upload again without saving</button>
+    <p role="status" className="mt-1 text-sm text-slate-200">{status||"Check these PDFs against the server reader and pricing rules. No paid AI calls."}</p>
+  </div>
+}
 export function SavedReading({review}:{review:Saved}){
   const [message,setMessage]=useState("Loading saved PDFs…")
   const [result,setResult]=useState<Result>()
@@ -127,6 +147,6 @@ export function SavedReading({review}:{review:Saved}){
     run().catch(()=>{if(!signal.aborted)setMessage("Could not verify this saved pack. Reload the review or check file access.")})
     return ()=>controller.abort()
   },[id,list,reload])
-  return <div>{result?<ReadingPanel data={result}/>:<p role="status" className="text-slate-300">{message}</p>}
+  return <div>{result?<><Replay data={result}/><ReadingPanel data={result}/></>:<p role="status" className="text-slate-300">{message}</p>}
     <button type="button" className="text-sm text-sky-300 underline" onClick={()=>retry(n=>n+1)}>Refresh drawing and pricing checks</button></div>
 }
